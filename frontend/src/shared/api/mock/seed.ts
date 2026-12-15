@@ -1,0 +1,611 @@
+import { ActivityEntry, Client, Expense, Invoice, Member, PageKey, Permissions, Role, Settings } from '@/shared/types/index';
+import { Ads, Content, ContentType, Format, MarketingPlan, Stage, StageEvent, StageKey } from '@/features/marketing/types';
+import { addHours, toDay, toISO } from '@/shared/lib/dates';
+import { DEFAULT_PILLARS, DONE_STATUS, STAGE_FLOW, defaultStages } from '@/features/marketing/lib/content';
+
+export const PAGE_KEYS: { key: PageKey; label: string }[] = [
+  { key: 'dashboard', label: 'Dashboard' },
+  { key: 'clients', label: 'Clients' },
+  { key: 'plans', label: 'Marketing · Plans' },
+  { key: 'calendar', label: 'Marketing · Calendar' },
+  { key: 'content', label: 'Marketing · Content' },
+  { key: 'ads', label: 'Marketing · Ads & Leads' },
+  { key: 'tasks', label: 'Marketing · My Tasks' },
+  { key: 'members', label: 'Team · Members' },
+  { key: 'roles', label: 'Team · Roles & Access' },
+  { key: 'billing', label: 'Billing' },
+  { key: 'expenses', label: 'Expenses' },
+  { key: 'reports', label: 'Reports' },
+  { key: 'activity', label: 'Activity Log' },
+  { key: 'settings', label: 'Settings' },
+];
+
+export const perms = (spec: Partial<Record<PageKey, string>> | 'all'): Permissions => {
+  const out = {} as Permissions;
+  for (const { key } of PAGE_KEYS) {
+    const s = spec === 'all' ? 'vced' : (spec[key] ?? '');
+    out[key] = { view: s.includes('v'), create: s.includes('c'), edit: s.includes('e'), delete: s.includes('d') };
+  }
+  return out;
+};
+
+export interface DB {
+  members: Member[];
+  roles: Role[];
+  clients: Client[];
+  plans: MarketingPlan[];
+  contents: Content[];
+  invoices: Invoice[];
+  expenses: Expense[];
+  activity: ActivityEntry[];
+  settings: Settings;
+  sessionUserId: string | null;
+}
+
+export const defaultSettings = (): Settings => ({
+  companyName: 'NEXO',
+  email: 'hello@nexo.com',
+  phone: '',
+  address: '',
+  templates: [
+    { type: 'Basic', posts: 4, reels: 8, stories: 8, totalCost: 15000, adsAmount: 2500, postingDays: ['Tue', 'Thu'] },
+    {
+      type: 'Medium',
+      posts: 6,
+      reels: 12,
+      stories: 12,
+      totalCost: 20000,
+      adsAmount: 3500,
+      postingDays: ['Mon', 'Wed', 'Fri'],
+    },
+    {
+      type: 'Advanced',
+      posts: 10,
+      reels: 16,
+      stories: 20,
+      totalCost: 30000,
+      adsAmount: 5000,
+      postingDays: ['Mon', 'Wed', 'Fri'],
+    },
+  ],
+});
+
+export function buildSeed(): DB {
+  const now = new Date();
+  const D = (n: number) => toDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() + n));
+  const T = (n: number, hh: number, mm = 0) => `${D(n)}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+
+  const team = { dashboard: 'v', calendar: 'v', content: 've', tasks: 've' };
+  const roles: Role[] = [
+    { id: 'r_admin', name: 'Admin', system: true, level: 'admin', permissions: perms('all') },
+    {
+      id: 'r_lead',
+      name: 'Team Lead / Manager',
+      level: 'lead',
+      permissions: perms({
+        dashboard: 'v',
+        clients: 'vce',
+        plans: 'vced',
+        calendar: 'vced',
+        content: 'vced',
+        ads: 'vced',
+        tasks: 've',
+        members: 'v',
+        reports: 'v',
+        activity: 'v',
+        billing: 'v',
+        expenses: 'v',
+      }),
+    },
+    { id: 'r_script', name: 'Script Writer', level: 'team', permissions: perms(team) },
+    { id: 'r_shoot', name: 'Shoot Coordinator / Cameraman', level: 'team', permissions: perms(team) },
+    { id: 'r_editor', name: 'Editor / Designer', level: 'team', permissions: perms(team) },
+    { id: 'r_smm', name: 'Social Media Manager', level: 'team', permissions: perms({ ...team, ads: 'vce' }) },
+    { id: 'r_ads', name: 'Ads Specialist', level: 'team', permissions: perms({ ...team, ads: 'vce' }) },
+    {
+      id: 'r_finance',
+      name: 'Finance',
+      level: 'team',
+      permissions: perms({ dashboard: 'v', clients: 'v', plans: 'v', billing: 'vced', expenses: 'vced', reports: 'v' }),
+    },
+  ];
+
+  const mem = (id: string, name: string, roleId: string, worksOn: StageKey[], unavailable: string[] = []): Member => ({
+    id,
+    name,
+    email: `${name.toLowerCase()}@nexo.com`,
+    phone: '98' + Math.floor(10000000 + Math.random() * 89999999),
+    roleId,
+    active: true,
+    worksOn,
+    unavailable,
+  });
+  const members: Member[] = [
+    mem('m_aarav', 'Aarav', 'r_admin', ['publish']),
+    mem('m_vikram', 'Vikram', 'r_lead', ['script', 'schedule', 'publish']),
+    mem('m_diya', 'Diya', 'r_script', ['script']),
+    mem('m_karan', 'Karan', 'r_shoot', ['schedule', 'shoot'], [D(2)]),
+    mem('m_rohit', 'Rohit', 'r_shoot', ['schedule', 'shoot']),
+    mem('m_meera', 'Meera', 'r_editor', ['edit']),
+    mem('m_sana', 'Sana', 'r_editor', ['edit']),
+    mem('m_isha', 'Isha', 'r_editor', ['design']),
+    mem('m_nisha', 'Nisha', 'r_smm', ['publish']),
+    mem('m_arjun', 'Arjun', 'r_ads', []),
+    mem('m_priya', 'Priya', 'r_finance', []),
+  ];
+  members[0].email = 'admin@nexo.com';
+  members[1].email = 'lead@nexo.com';
+
+  let clientNo = 0;
+  const cl = (
+    id: string,
+    businessName: string,
+    shortCode: string,
+    active: boolean,
+    contactName: string,
+    phone: string,
+    email: string,
+    address: string,
+    team: [string, string] = ['', ''],
+  ): Client => ({
+    id,
+    shortCode,
+    active,
+    teamContactName: team[0],
+    teamContactPhone: team[1],
+    code: `CL-${String(++clientNo).padStart(4, '0')}`,
+    businessName,
+    contactName,
+    phone,
+    email,
+    address,
+    gst: '',
+    notes: '',
+    pillars: [...DEFAULT_PILLARS],
+    driveLink: `https://drive.google.com/drive/folders/nexo-${shortCode.toLowerCase()}`,
+    services: ['marketing'],
+    createdAt: D(-120),
+  });
+  const clients: Client[] = [
+    cl('c_bloom', 'Bloom Cafe', 'BLOOM', true, 'Ritika Shah', '98765 43210', 'ritika@bloomcafe.in', 'MG Road, Pune', [
+      'Sameer Patil (cafe manager)',
+      '98220 11223',
+    ]),
+    cl('c_fitzone', 'FitZone Gym', 'FITZONE', false, 'Manoj Rao', '99887 76655', 'manoj@fitzone.in', 'Koramangala, Bengaluru'),
+    cl('c_urban', 'Urban Salon', 'URBAN', true, 'Neha Jain', '91234 56789', 'neha@urbansalon.in', 'Bandra, Mumbai'),
+  ];
+
+  const plan = (
+    id: string,
+    clientId: string,
+    type: MarketingPlan['type'],
+    note: string,
+    q: [number, number, number],
+    fee: number,
+    ads: number,
+    days: MarketingPlan['postingDays'],
+    st: number,
+    e: number,
+    status: MarketingPlan['status'],
+    paid: [boolean, boolean],
+  ): MarketingPlan => {
+    const half = Math.round(fee / 2);
+    const got = (yes: boolean, day: number) =>
+      yes ? { status: 'Received' as const, receivedAt: T(day, 11), receivedBy: 'm_aarav', method: 'UPI' } : { status: 'Pending' as const };
+    return {
+      id,
+      clientId,
+      type,
+      note,
+      posts: q[0],
+      reels: q[1],
+      stories: q[2],
+      totalCost: fee,
+      adsAmount: ads,
+      postingDays: days,
+      startDate: D(st),
+      endDate: D(e),
+      status,
+      advance: { amount: half, dueDate: D(st), ...got(paid[0], st) },
+      balance: { amount: fee - half, dueDate: D(st + 15), ...got(paid[1], st + 15) },
+      createdAt: D(st),
+    };
+  };
+  const plans: MarketingPlan[] = [
+    plan('p_bloom2', 'c_bloom', 'Basic', '', [4, 8, 8], 15000, 2500, ['Tue', 'Thu'], -90, -60, 'Completed', [true, true]),
+    plan('p_bloom', 'c_bloom', 'Medium', '', [6, 12, 12], 20000, 3500, ['Mon', 'Wed', 'Fri'], -13, 17, 'Active', [true, false]),
+    plan('p_fit', 'c_fitzone', 'Medium', '', [6, 12, 12], 20000, 3500, ['Mon', 'Thu'], -170, -140, 'Completed', [true, true]),
+    plan('p_fit2', 'c_fitzone', 'Basic', '', [4, 8, 8], 15000, 2500, ['Tue', 'Fri'], 2, 32, 'Active', [false, false]),
+    plan('p_urban', 'c_urban', 'Custom', 'Festive season: more reels', [4, 14, 10], 24000, 5000, ['Tue', 'Fri'], -20, 10, 'Active', [
+      true,
+      true,
+    ]),
+  ];
+
+  /** Fill a stage with work that matches its status, plus the status history that led there. */
+  const fill = (c: Content, sg: Stage, status: string, who: string[], lateH: number): Stage => {
+    const flow = STAGE_FLOW[sg.key];
+    const idx = Math.max(0, flow.indexOf(status));
+    const by = who[0] ?? 'm_vikram';
+    const nowISO = toISO(now);
+    const past = (t: string) => (t > nowISO ? addHours(nowISO, -2) : t);
+    const done = status === DONE_STATUS[sg.key];
+    const end = done ? addHours(sg.plannedAt, lateH) : past(addHours(sg.plannedAt, -4));
+    const step = (i: number) => past(addHours(end, -(idx - i) * 6));
+    const history: StageEvent[] = flow.slice(0, idx).map((from, i) => ({
+      at: step(i + 1),
+      type: 'Status',
+      from: sg.plannedAt,
+      reason: '',
+      fromStatus: from,
+      toStatus: flow[i + 1],
+      by: flow[i + 1] === 'Approved' || flow[i + 1] === 'Checked' ? 'm_vikram' : by,
+    }));
+    const out: Stage = { ...sg, status, assigneeIds: who.length ? who : sg.assigneeIds, history, actualAt: done ? step(idx) : undefined };
+    const at = (s: string) => history.find((h) => h.toStatus === s)?.at;
+    if (sg.key === 'script')
+      out.script = {
+        text: idx > 0 ? `Hook: ${c.name}.\nShot 1: wide intro.\nShot 2: close-ups.\nCTA: Visit us today.` : '',
+        docLink: idx > 0 ? `https://docs.google.com/document/d/${c.id}-script` : '',
+        refLinks: '',
+        approvedBy: idx >= 3 ? 'm_vikram' : undefined,
+        approvedAt: idx >= 3 ? at('Approved') : undefined,
+      };
+    if (sg.key === 'schedule')
+      out.plan = {
+        alternateAt: '',
+        location: 'Client outlet',
+        personName: '',
+        personPhone: '',
+        personAvailable: idx >= 1,
+        clientAvailable: idx >= 2,
+        uniformNeeded: false,
+        cameraNeeded: true,
+        estimatedCost: 1500,
+        coveredIds: [],
+      };
+    if (sg.key === 'shoot' && idx >= 3)
+      out.capture = {
+        footageTypes: ['Camera'],
+        driveLink: `https://drive.google.com/drive/folders/${c.id}-raw`,
+        folderName: `Nexo Footage / ${c.clientId} / ${sg.plannedAt.slice(0, 10)}`,
+        files: 24,
+        uploadedBy: by,
+        uploadedAt: at('Uploaded'),
+        checkedBy: idx >= 4 ? 'm_vikram' : undefined,
+        checkedAt: idx >= 4 ? at('Checked') : undefined,
+      };
+    if (sg.key === 'edit' || sg.key === 'design') {
+      const v1 = at('Edited');
+      out.work = {
+        beforeLink: `https://drive.google.com/drive/folders/${c.id}-raw`,
+        afterLink: `https://drive.google.com/drive/folders/${c.id}-edited`,
+        scriptLink: `https://docs.google.com/document/d/${c.id}-script`,
+        versions:
+          idx >= 2 ? [{ no: 1, link: `https://drive.google.com/file/d/${c.id}-v1`, notes: 'First draft', by, at: v1 ?? step(2) }] : [],
+        corrections:
+          idx >= 3
+            ? [{ round: 1, notes: 'Trim the intro, brighter colour grade', by: 'm_vikram', at: at('Team correction') ?? step(3) }]
+            : [],
+        client: idx >= 6 ? 'Approved' : 'Pending',
+        clientNote: '',
+        clientAt: idx >= 6 ? step(6) : undefined,
+        sharedWithSmmAt: idx >= 6 ? step(6) : undefined,
+      };
+      if (idx >= 4)
+        out.work.versions.push({
+          no: 2,
+          link: `https://drive.google.com/file/d/${c.id}-v2`,
+          notes: 'Corrected',
+          by,
+          at: at('Corrected') ?? step(4),
+        });
+    }
+    return out;
+  };
+
+  let contentNo = 0;
+  const mk = (
+    id: string,
+    planId: string,
+    clientId: string,
+    name: string,
+    format: Format,
+    generalPost: boolean,
+    pillar: string,
+    contentType: ContentType,
+    pubOffsetDays: number,
+    hh: number,
+    statuses: Partial<Record<StageKey, string>>,
+    who: Partial<Record<StageKey, string[]>>,
+    ads?: Partial<Ads> & { amount: number },
+    lateH = 0,
+  ): Content => {
+    const publishAt = T(pubOffsetDays, hh);
+    const base: Content = {
+      id,
+      code: `CT-${String(++contentNo).padStart(4, '0')}`,
+      planId,
+      clientId,
+      name,
+      pillar,
+      format,
+      contentType,
+      generalPost,
+      managerId: 'm_vikram',
+      teamIds: [],
+      stages: [],
+      createdAt: D(-14),
+      publish: {
+        scheduledAt: publishAt,
+        reminder: '1 day before',
+        status: 'Not prepared',
+        platforms: [],
+        caption: '',
+        hashtags: '',
+        liveLink: '',
+        changes: [],
+      },
+      ads: ads
+        ? { enabled: true, startAt: addHours(publishAt, 1), endAt: addHours(publishAt, 73), status: 'Not done', leads: [], ...ads }
+        : { enabled: false, amount: 0, startAt: '', endAt: '', status: 'Not done', leads: [] },
+    };
+    base.stages = defaultStages(format, generalPost, publishAt, 'm_nisha').map((sg) =>
+      fill(
+        base,
+        sg,
+        statuses[sg.key] ?? STAGE_FLOW[sg.key][0],
+        who[sg.key] ?? (sg.key === 'publish' ? ['m_nisha'] : []),
+        sg.key === 'edit' ? lateH : 0,
+      ),
+    );
+    const pub = base.stages.find((x) => x.key === 'publish')!;
+    base.publish.status = pub.status as Content['publish']['status'];
+    if (pub.status !== 'Not prepared') {
+      base.publish.platforms = ['Instagram', 'Facebook'];
+      base.publish.caption = `${name} ✨`;
+      base.publish.hashtags = '#nexo #local';
+    }
+    if (pub.status === 'Posted') {
+      base.publish.liveLink = `https://instagram.com/p/${id}`;
+      base.publish.postedAt = pub.actualAt;
+    }
+    if (pub.status === 'Incomplete') pub.delayReason = 'Client asked to hold the post';
+    base.teamIds = [...new Set(base.stages.flatMap((x) => x.assigneeIds))];
+    return base;
+  };
+
+  const DONE_ALL = {
+    script: 'Completed',
+    schedule: 'Approved',
+    shoot: 'Checked',
+    edit: 'Completed',
+    design: 'Completed',
+    publish: 'Posted',
+  };
+  const contents: Content[] = [
+    mk(
+      'k1',
+      'p_bloom',
+      'c_bloom',
+      'Winter menu reel',
+      'reel',
+      false,
+      'Product',
+      'Promotional',
+      -9,
+      18,
+      DONE_ALL,
+      { script: ['m_diya'], schedule: ['m_karan'], shoot: ['m_karan'], edit: ['m_meera'] },
+      {
+        amount: 2500,
+        status: 'Ads stopped',
+        results: {
+          reach: 18400,
+          impressions: 31200,
+          clicks: 620,
+          spend: 2480,
+          leadsCount: 14,
+          convertedCount: 5,
+          smmAmount: 1000,
+          notes: 'Strong weekend response',
+        },
+        leads: [
+          { id: 'l1', name: 'Ankit Mehta', phone: '90000 11111', email: '', source: 'Meta lead form', status: 'Converted', notes: '' },
+          { id: 'l2', name: 'Sneha P', phone: '90000 22222', email: '', source: 'Meta lead form', status: 'Contacted', notes: '' },
+        ],
+      },
+      3,
+    ),
+    mk('k2', 'p_bloom', 'c_bloom', 'Christmas offer poster', 'poster', true, 'Offers', 'Offer', -5, 11, DONE_ALL, {
+      script: ['m_diya'],
+      design: ['m_isha'],
+    }),
+    mk(
+      'k3',
+      'p_bloom',
+      'c_bloom',
+      'Barista behind-the-scenes',
+      'reel',
+      false,
+      'Behind the scenes',
+      'Brand Awareness',
+      -2,
+      17,
+      { script: 'Completed', schedule: 'Planned' },
+      { script: ['m_diya'], schedule: ['m_karan'], shoot: ['m_karan'], edit: ['m_sana'] },
+    ),
+    mk(
+      'k4',
+      'p_bloom',
+      'c_bloom',
+      'New dessert reel',
+      'reel',
+      false,
+      'Product',
+      'Showcase',
+      2,
+      18,
+      { script: 'Completed', schedule: 'Approved', shoot: 'Shooting' },
+      { script: ['m_diya'], schedule: ['m_rohit'], shoot: ['m_rohit'], edit: ['m_meera'] },
+      { amount: 3000 },
+    ),
+    mk(
+      'k5',
+      'p_bloom',
+      'c_bloom',
+      'Weekend brunch poster',
+      'poster',
+      true,
+      'Offers',
+      'Promotional',
+      4,
+      10,
+      { script: 'Completed', design: 'In progress' },
+      { script: ['m_diya'], design: ['m_isha'] },
+    ),
+    mk(
+      'k6',
+      'p_bloom',
+      'c_bloom',
+      'Gift card announcement',
+      'story',
+      true,
+      'Offers',
+      'General',
+      6,
+      12,
+      { script: 'Prepared' },
+      { script: ['m_diya'] },
+    ),
+    mk(
+      'k7',
+      'p_bloom',
+      'c_bloom',
+      'New Year countdown reel',
+      'reel',
+      false,
+      'Festival',
+      'Festival',
+      16,
+      20,
+      {},
+      { script: ['m_diya'] },
+      { amount: 2000 },
+    ),
+    mk(
+      'k8',
+      'p_urban',
+      'c_urban',
+      'Bridal makeover reel',
+      'reel',
+      false,
+      'Customer stories',
+      'Showcase',
+      1,
+      19,
+      { script: 'Completed', schedule: 'Approved', shoot: 'Checked', edit: 'Team correction' },
+      { script: ['m_diya'], schedule: ['m_rohit'], shoot: ['m_rohit'], edit: ['m_sana'] },
+      { amount: 2500, status: 'Ads active' },
+    ),
+    mk(
+      'k9',
+      'p_urban',
+      'c_urban',
+      'Hair spa offer ad',
+      'reel',
+      false,
+      'Offers',
+      'Advertisement',
+      5,
+      18,
+      { script: 'Approved', schedule: 'Deciding' },
+      { script: ['m_diya'], schedule: ['m_karan'] },
+      { amount: 2500 },
+    ),
+    mk('k10', 'p_urban', 'c_urban', 'Salon tour poster', 'poster', true, 'Behind the scenes', 'Brand Awareness', -7, 12, DONE_ALL, {
+      script: ['m_diya'],
+      design: ['m_isha'],
+    }),
+    mk(
+      'k11',
+      'p_urban',
+      'c_urban',
+      'Diwali greetings story',
+      'story',
+      true,
+      'Festival',
+      'Festival',
+      -1,
+      9,
+      { script: 'Completed', edit: 'Completed', publish: 'Incomplete' },
+      { script: ['m_diya'], edit: ['m_meera'] },
+    ),
+  ];
+
+  const inv = (
+    id: string,
+    number: string,
+    clientId: string,
+    planId: string,
+    amount: number,
+    issue: number,
+    due: number,
+    paid: number,
+  ): Invoice => ({
+    id,
+    number,
+    clientId,
+    planId,
+    amount,
+    issueDate: D(issue),
+    dueDate: D(due),
+    note: '',
+    payments: paid ? [{ id: id + 'p', date: D(issue + 2), amount: paid, method: 'UPI', note: '' }] : [],
+  });
+  const invoices: Invoice[] = [
+    inv('i1', 'INV-001', 'c_bloom', 'p_bloom2', 15000, -90, -75, 15000),
+    inv('i2', 'INV-002', 'c_fitzone', 'p_fit', 20000, -170, -155, 20000),
+    inv('i3', 'INV-003', 'c_bloom', 'p_bloom', 20000, -13, 2, 10000),
+    inv('i4', 'INV-004', 'c_urban', 'p_urban', 24000, -20, -5, 24000),
+  ];
+  const ex = (
+    id: string,
+    d: number,
+    category: string,
+    description: string,
+    amount: number,
+    clientId?: string,
+    planId?: string,
+  ): Expense => ({ id, date: D(d), category, description, amount, clientId, planId });
+  const expenses: Expense[] = [
+    ex('e1', -9, 'Ads spend', 'Winter menu reel ads', 2480, 'c_bloom', 'p_bloom'),
+    ex('e2', -5, 'Ads spend', 'Christmas offer ads', 1490, 'c_bloom', 'p_bloom'),
+    ex('e3', -10, 'Equipment', 'Lighting rental', 3500, 'c_bloom', 'p_bloom'),
+    ex('e4', -3, 'Freelancer', 'Voice-over artist', 2000, 'c_urban', 'p_urban'),
+    ex('e5', -20, 'Software', 'Editing software subscription', 1800),
+  ];
+
+  const activity: ActivityEntry[] = [
+    {
+      id: 'a1',
+      at: T(-13, 10, 12),
+      userId: 'm_aarav',
+      action: 'Created plan',
+      entity: 'Plan',
+      entityId: 'p_bloom',
+      detail: 'Advanced plan for Bloom Cafe',
+    },
+    {
+      id: 'a2',
+      at: T(-4, 9, 40),
+      userId: 'm_vikram',
+      action: 'Postponed shoot',
+      entity: 'Content',
+      entityId: 'k3',
+      detail: 'Barista behind-the-scenes: cameraman unavailable',
+    },
+  ];
+
+  return { members, roles, clients, plans, contents, invoices, expenses, activity, settings: defaultSettings(), sessionUserId: null };
+}

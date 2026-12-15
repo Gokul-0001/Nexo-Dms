@@ -1,0 +1,129 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/inter';
+
+/* Dark mode = a `dark` class on <html> (set by useTheme). */
+@custom-variant dark (&:is(.dark *));
+
+/* ==========================================================
+   DESIGN TOKENS: the single place to change the look.
+   Colors are CSS variables (light = :root, dark = .dark) and are
+   exposed to Tailwind below, so classes like bg-card, text-muted-foreground,
+   border-border, bg-primary work in both themes.
+   ========================================================== */
+:root {
+  --background: #f3f6fb;
+  --foreground: #0f1b33;
+  --card: #ffffff;
+  --muted: #eaf0f8;
+  --muted-foreground: #5b6b85;
+  --border: #dbe3ef;
+  --primary: #2563eb;
+  --primary-foreground: #ffffff;
+  --accent: #e3edff;
+  --sidebar: #ffffff;
+  --success: #15803d;
+  --warning: #b45309;
+  --danger: #b91c1c;
+  --video: #4f6df5;
+  --post: #0d9488;
+  --scroll-thumb: #c3cde0;
+  --radius: 0.625rem;
+}
+.dark {
+  --background: #0b1220;
+  --foreground: #e6ecf7;
+  --card: #111b2e;
+  --muted: #172338;
+  --muted-foreground: #93a3bd;
+  --border: #233250;
+  --primary: #3b82f6;
+  --primary-foreground: #ffffff;
+  --accent: #1a2f5a;
+  --sidebar: #0d1626;
+  --success: #4ade80;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --video: #6d8bff;
+  --post: #14b8a6;
+  --scroll-thumb: #2f4166;
+}
+
+@theme inline {
+  --font-sans: 'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-accent: var(--accent);
+  --color-sidebar: var(--sidebar);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-video: var(--video);
+  --color-post: var(--post);
+  --radius-sm: 0.5rem;
+  --radius-md: 0.625rem;
+  --radius-lg: 0.875rem;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-background font-sans text-sm text-foreground antialiased;
+    margin: 0;
+  }
+  * {
+    border-color: var(--border);
+    scrollbar-width: thin;
+    scrollbar-color: var(--scroll-thumb) transparent;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  /* Slim themed scrollbars (Chromium/Edge). Firefox uses scrollbar-color above. */
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  *::-webkit-scrollbar-thumb {
+    background: var(--scroll-thumb);
+    border-radius: 99px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background: var(--primary);
+    background-clip: content-box;
+  }
+}
+
+/* Scrollbar that only shows while hovering the area (used by the sidebar menu). */
+@utility scroll-hover {
+  scrollbar-gutter: stable;
+  scrollbar-color: transparent transparent;
+  &::-webkit-scrollbar-thumb {
+    background: transparent;
+    background-clip: content-box;
+  }
+  &:hover {
+    scrollbar-color: var(--scroll-thumb) transparent;
+  }
+  &:hover::-webkit-scrollbar-thumb {
+    background: var(--scroll-thumb);
+    background-clip: content-box;
+  }
+}
