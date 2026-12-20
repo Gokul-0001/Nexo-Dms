@@ -5,6 +5,8 @@ import { ContentTable } from '@/features/marketing/components/ContentTable';
 import { PlanForm } from '@/features/marketing/components/PlanForm';
 import { PlanPayments } from '@/features/marketing/components/PlanPayments';
 import type { Counter } from '@/features/marketing/lib/plans';
+import { paidOf } from '@/features/marketing/lib/payments';
+import { invBalance, invPaid, invStatus } from '@/features/finance/lib/invoiceStatus';
 import { api } from '@/shared/api/index';
 import { fmtDate } from '@/shared/lib/dates';
 import { money } from '@/shared/lib/format';
@@ -122,15 +124,21 @@ export function PlanDetail() {
         </div>
         <div className="mt-4">
           <div className="flex items-center justify-between gap-2.5">
-            <span>Ads budget spent (actual platform spend)</span>
+            <span>Ads money spent on Meta (all runs)</span>
             <b>
-              {money(q.adsUsed)} of {money(plan.adsAmount)}
+              {money(q.adsUsed)} of {money(paidOf(plan, 'ads'))} paid
             </b>
           </div>
-          <Bar done={q.adsUsed} total={plan.adsAmount} cls={q.adsUsed > plan.adsAmount ? 'r' : ''} />
+          <Bar done={q.adsUsed} total={paidOf(plan, 'ads')} cls={q.adsUsed > paidOf(plan, 'ads') ? 'r' : ''} />
         </div>
       </Card>
-      <PlanPayments plan={plan} members={members} canPay={role?.level === 'admin' || can('billing', 'edit')} />
+      <PlanPayments
+        plan={plan}
+        contents={contents}
+        members={members}
+        canPay={role?.level === 'admin' || can('billing', 'edit')}
+        isAdmin={role?.level === 'admin'}
+      />
       <Tabs
         tabs={[
           ['calendar', 'Calendar'],
@@ -149,29 +157,36 @@ export function PlanDetail() {
       {tab === 'billing' && (
         <Card>
           {mine.length === 0 ? (
-            <Empty>No invoices for this plan yet. Create one in Billing.</Empty>
+            <Empty>No invoices for this plan yet.</Empty>
           ) : (
             <Table>
               <thead>
                 <Tr>
                   <Th>Invoice</Th>
-                  <Th>Amount</Th>
-                  <Th>Paid</Th>
+                  <Th>For</Th>
+                  <Th className="text-right">Amount</Th>
+                  <Th className="text-right">Received</Th>
+                  <Th className="text-right">Balance</Th>
                   <Th>Due</Th>
+                  <Th>Status</Th>
                 </Tr>
               </thead>
               <tbody>
-                {mine.map((i) => {
-                  const paid = i.payments.reduce((s, p) => s + p.amount, 0);
-                  return (
-                    <Tr key={i.id}>
-                      <Td>{i.number}</Td>
-                      <Td>{money(i.amount)}</Td>
-                      <Td>{money(paid)}</Td>
-                      <Td>{fmtDate(i.dueDate)}</Td>
-                    </Tr>
-                  );
-                })}
+                {mine.map((i) => (
+                  <Tr key={i.id} className="cursor-pointer hover:[&>td]:bg-muted" onClick={() => nav(`/billing/${i.id}`)}>
+                    <Td>
+                      <b>{i.number}</b>
+                    </Td>
+                    <Td>{i.kind === 'plan' ? 'Plan fee & ads budget' : 'Extra work'}</Td>
+                    <Td className="text-right">{money(i.amount)}</Td>
+                    <Td className="text-right">{money(invPaid(i))}</Td>
+                    <Td className="text-right font-semibold">{money(invBalance(i))}</Td>
+                    <Td>{fmtDate(i.dueDate)}</Td>
+                    <Td>
+                      <Tag s={invStatus(i)} />
+                    </Td>
+                  </Tr>
+                ))}
               </tbody>
             </Table>
           )}

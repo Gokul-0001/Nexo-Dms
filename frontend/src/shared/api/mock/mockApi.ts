@@ -1,35 +1,69 @@
-import { Content, EditWork, Installment, MarketingPlan, ShootPlan, Stage, StageEvent, StageKey } from '@/features/marketing/types';
+import { Ads, Content, EditWork, PaymentKind, ShootPlan, Stage, StageEvent, StageKey } from '@/features/marketing/types';
 import { Api, NewContent } from '@/shared/api/contract';
 import { DB, buildSeed, defaultSettings } from '@/shared/api/mock/seed';
 import { emit } from '@/shared/api/events';
-import { addDays, toISO } from '@/shared/lib/dates';
+import { addDays, stamp, toISO } from '@/shared/lib/dates';
 import { uid } from '@/shared/lib/format';
-import type { RoleLevel } from '@/shared/types/index';
+import type { Invoice, RoleLevel } from '@/shared/types/index';
 import {
-  DONE_STATUS,
-  REASON_STATUSES,
-  STAGE_FLOW,
+  DONE,
+  NOT_STARTED,
   SYSTEM_FIELDS,
+  actionBlocker,
   advanceReceived,
   contentTeamIds,
+  findAction,
   lockReason,
-  statusBlocker,
   syncStages,
 } from '@/features/marketing/lib/content';
+import { ADS_NEXT } from '@/features/marketing/constants';
+import { upgradeContent } from './migrate';
+import { adsBalance, serviceFee } from '@/features/marketing/lib/payments';
+import { money } from '@/shared/lib/format';
 
-const KEY = 'nexo-dms-db-v4';
+const KEY = 'nexo-dms-db-v5';
 let db: DB = load();
 
 function load(): DB {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) return JSON.parse(raw) as DB;
+    if (raw) return upgrade(JSON.parse(raw) as DB);
   } catch {
     /* ignore */
   }
   const s = buildSeed();
   localStorage.setItem(KEY, JSON.stringify(s));
   return s;
+}
+
+type OldInstallment = { amount: number; dueDate: string; status: string; receivedAt?: string; receivedBy?: string; method?: string };
+
+/** Bring data saved by an older version up to the current shape, so an old browser copy never crashes a page. */
+function upgrade(d: DB): DB {
+  for (const p of d.plans) {
+    const old = p as typeof p & { advance?: OldInstallment; balance?: OldInstallment };
+    if (!Array.isArray(p.payments)) {
+      p.payments = (['advance', 'balance'] as const)
+        .filter((k) => old[k]?.status === 'Received')
+        .map((k) => ({
+          id: uid('pay'),
+          kind: k,
+          amount: old[k]!.amount,
+          at: old[k]!.receivedAt ?? p.startDate,
+          by: old[k]!.receivedBy ?? 'system',
+          method: old[k]!.method ?? 'UPI',
+          reference: '',
+          proof: '',
+          proofName: '',
+          note: 'Recorded before screenshots were required',
+        }));
+    }
+    if (!p.balanceDueDate) p.balanceDueDate = old.balance?.dueDate || (p.startDate ? addDays(p.startDate, 15) : '');
+    delete old.advance;
+    delete old.balance;
+  }
+  d.contents = d.contents.map(upgradeContent);
+  return d;
 }
 
 const persist = () => {
@@ -40,9 +74,96 @@ const persist = () => {
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 
 const log = (action: string, entity: string, detail: string, entityId?: string) => {
-  db.activity.unshift({ id: uid('act'), at: toISO(new Date()), userId: db.sessionUserId ?? 'system', action, entity, entityId, detail });
+  db.activity.unshift({ id: uid('act'), at: stamp(), userId: db.sessionUserId ?? 'system', action, entity, entityId, detail });
   db.activity = db.activity.slice(0, 500);
 };
+
+const nextInvoiceNo = () =>
+  `INV-${String(Math.max(0, ...db.invoices.map((x) => Number(x.number.replace(/\D/g, '')) || 0)) + 1).padStart(3, '0')}`;
+
+const PAY_LABEL: Record<PaymentKind, string> = { advance: 'Advance', balance: 'Remaining fee', ads: 'Ads budget' };
+
+/**
+ * Every plan has exactly one plan invoice. Older data: the first invoice made for a plan becomes its plan invoice,
+ * any others stay as extra invoices. Returns true when something changed.
+ */
+function syncPlanInvoices(): boolean {
+  let changed = false;
+  for (const inv of db.invoices)
+    if (!inv.kind) {
+      const first = inv.planId && !db.invoices.some((x) => x !== inv && x.planId === inv.planId && x.kind === 'plan');
+      inv.kind = first ? 'plan' : 'extra';
+      if (first) inv.payments = []; // plan invoice payments live on the plan
+      changed = true;
+    }
+  const before = db.invoices.length;
+  db.invoices = db.invoices.filter((x) => x.kind !== 'plan' || db.plans.some((p) => p.id === x.planId));
+  if (db.invoices.length !== before) changed = true;
+  for (const p of db.plans)
+    if (!db.invoices.some((x) => x.kind === 'plan' && x.planId === p.id)) {
+      db.invoices.push({
+        id: uid('i'),
+        number: nextInvoiceNo(),
+        kind: 'plan',
+        clientId: p.clientId,
+        planId: p.id,
+        amount: 0,
+        issueDate: p.startDate || toISO(new Date()).slice(0, 10),
+        dueDate: '',
+        payments: [],
+        note: '',
+      });
+      changed = true;
+    }
+  return changed;
+}
+
+/** A plan invoice filled in from its plan: service fee and ads budget lines, the plan's payments, its due date. */
+function withPlan(inv: Invoice): Invoice {
+  if (inv.kind !== 'plan')
+    return { ...inv, lines: inv.lines?.length ? inv.lines : [{ label: inv.note || 'Services', amount: inv.amount }] };
+  const p = db.plans.find((x) => x.id === inv.planId);
+  if (!p) return inv;
+  const adsLine = Math.max(
+    p.adsAmount || 0,
+    (p.payments ?? []).filter((x) => x.kind === 'ads').reduce((s2, x) => s2 + x.amount, 0),
+  );
+  const lines = [
+    { label: `Service fee · ${p.type} plan (${p.startDate} to ${p.endDate})`, amount: p.totalCost || 0 },
+    // Ads money can be topped up beyond the planned budget, so the line is whichever is larger.
+    ...(adsLine > 0
+      ? [{ label: adsLine > (p.adsAmount || 0) ? 'Meta Ads budget (with top-ups)' : 'Meta Ads budget', amount: adsLine }]
+      : []),
+  ];
+  return {
+    ...inv,
+    clientId: p.clientId,
+    lines,
+    amount: lines.reduce((s2, l) => s2 + l.amount, 0),
+    issueDate: p.startDate || inv.issueDate,
+    dueDate: p.balanceDueDate || p.endDate,
+    payments: (p.payments ?? []).map((x) => ({
+      id: x.id,
+      date: x.at.slice(0, 10),
+      amount: x.amount,
+      method: x.method,
+      note: x.note,
+      reference: x.reference,
+      proof: x.proof,
+      proofName: x.proofName,
+      by: x.by,
+      label: PAY_LABEL[x.kind],
+    })),
+  };
+}
+
+/** Turning Meta Ads on moves it from Not started to Set up; turning it off before it runs puts it back. */
+const adsReady = (ads: Ads): Ads =>
+  ads.enabled && ads.status === 'Not started'
+    ? { ...ads, status: 'Set up' }
+    : !ads.enabled && ads.status === 'Set up'
+      ? { ...ads, status: 'Not started' }
+      : ads;
 
 const content = (id: string) => {
   const c = db.contents.find((x) => x.id === id);
@@ -53,7 +174,7 @@ const content = (id: string) => {
 const clientName = (id: string) => db.clients.find((c) => c.id === id)?.businessName ?? id;
 
 const me = () => db.sessionUserId ?? 'system';
-const now = () => toISO(new Date());
+const now = () => stamp();
 
 /** Access level of the signed-in member. */
 const level = (): RoleLevel => {
@@ -85,6 +206,21 @@ const workOf = (s: Stage): EditWork =>
 const note = (s: Stage, reason: string, type: StageEvent['type'] = 'Note') =>
   s.history.push({ at: now(), type, from: s.plannedAt, reason, by: me() });
 
+/** The ads amount of a content's current run can't be more than the plan's ads money left. */
+function checkAdsMoney(c: Content, next: Ads) {
+  if (!next.enabled) return;
+  const raising = !c.ads.enabled || (next.amount || 0) > (c.ads.amount || 0);
+  if (!raising) return;
+  const plan = db.plans.find((p) => p.id === c.planId);
+  const b = adsBalance(plan, db.contents, c.id);
+  if ((next.amount || 0) > b.left)
+    throw new Error(
+      b.paid <= 0
+        ? 'No ads money has been received for this plan yet. Record the ads payment first.'
+        : `Only ${money(Math.max(0, b.left))} of ads money is left for this plan (paid ${money(b.paid)}, already given ${money(b.used)}).`,
+    );
+}
+
 const EMPTY_PLAN: ShootPlan = {
   alternateAt: '',
   location: '',
@@ -92,21 +228,11 @@ const EMPTY_PLAN: ShootPlan = {
   personPhone: '',
   personAvailable: false,
   clientAvailable: false,
-  uniformNeeded: false,
-  cameraNeeded: true,
+  equipmentAvailable: false,
+  equipmentNote: '',
   estimatedCost: 0,
   coveredIds: [],
 };
-
-const halfOf = (fee: number) => Math.round((fee || 0) / 2);
-const installments = (p: Partial<MarketingPlan>): { advance: Installment; balance: Installment } => ({
-  advance: { amount: halfOf(p.totalCost ?? 0), dueDate: p.startDate ?? '', status: 'Pending' },
-  balance: {
-    amount: (p.totalCost ?? 0) - halfOf(p.totalCost ?? 0),
-    dueDate: p.startDate ? addDays(p.startDate, 15) : '',
-    status: 'Pending',
-  },
-});
 
 export const mockApi: Api = {
   async login(email, password) {
@@ -183,15 +309,10 @@ export const mockApi: Api = {
   async savePlan(p) {
     let rec = p.id ? db.plans.find((x) => x.id === p.id) : undefined;
     if (rec) {
+      // Payments are only changed through addPayment / removePayment.
       const safe = { ...p };
-      delete safe.advance;
-      delete safe.balance;
+      delete safe.payments;
       Object.assign(rec, safe);
-      // Keep pending instalments in step with the fee.
-      if (p.totalCost != null) {
-        if (rec.advance.status === 'Pending') rec.advance.amount = halfOf(rec.totalCost);
-        if (rec.balance.status === 'Pending') rec.balance.amount = rec.totalCost - rec.advance.amount;
-      }
       log('Updated plan', 'Plan', `${rec.type} plan · ${clientName(rec.clientId)}`, rec.id);
     } else {
       rec = {
@@ -208,12 +329,13 @@ export const mockApi: Api = {
         endDate: '',
         status: 'Active',
         createdAt: toISO(new Date()),
-        ...installments(p),
+        balanceDueDate: p.startDate ? addDays(p.startDate, 15) : '',
         ...p,
+        payments: [],
         id: uid('p'),
       } as any;
       db.plans.push(rec!);
-      // The client becomes Active when the advance is received (see setInstallment), not when the plan is created.
+      // The client becomes Active when the advance is recorded (see recordPlanPayment), not when the plan is created.
       log('Created plan', 'Plan', `${rec!.type} plan · ${clientName(rec!.clientId)}`, rec!.id);
     }
     persist();
@@ -226,28 +348,69 @@ export const mockApi: Api = {
     log(`Plan ${status.toLowerCase()}`, 'Plan', `${p.type} plan · ${clientName(p.clientId)}`, id);
     persist();
   },
-  async setInstallment(planId, which, patch) {
-    const p = db.plans.find((x) => x.id === planId);
+  async recordPlanPayment(planId, x) {
+    const p = db.plans.find((y) => y.id === planId);
     if (!p) throw new Error('Plan not found');
-    if (!canPay()) throw new Error('Only Admin or Finance can update payments');
-    const i = p[which];
-    const was = i.status;
-    Object.assign(i, strip(patch, ['receivedAt', 'receivedBy']));
-    if (i.status === 'Received' && was !== 'Received') {
-      i.receivedAt = now();
-      i.receivedBy = me();
+    if (!canPay()) throw new Error('Only Admin or Finance can record payments');
+    const amount = Math.round(Number(x.amount) || 0);
+    if (amount <= 0) throw new Error('Enter the amount received');
+    if (!x.proof?.startsWith('data:image')) throw new Error('Upload the payment screenshot');
+    const fee = serviceFee(p);
+    if (x.kind === 'advance') {
+      if (p.payments.some((y) => y.kind === 'advance'))
+        throw new Error('The advance is already recorded. Add more as a remaining payment.');
+      if (amount > fee.fee) throw new Error(`The advance can't be more than the service fee (${money(fee.fee)})`);
     }
-    if (i.status === 'Pending') {
-      i.receivedAt = undefined;
-      i.receivedBy = undefined;
+    if (x.kind === 'balance') {
+      if (!p.payments.some((y) => y.kind === 'advance')) throw new Error('Record the advance first');
+      if (fee.due <= 0) throw new Error('The service fee is already fully paid');
+      if (amount > fee.due) throw new Error(`Only ${money(fee.due)} of the service fee is left to pay`);
     }
-    const label = which === 'advance' ? 'Advance' : 'Balance';
-    log(`${label} payment ${i.status.toLowerCase()}`, 'Plan', `${clientName(p.clientId)} · ₹${i.amount}`, p.id);
+    p.payments.push({
+      id: uid('pay'),
+      kind: x.kind,
+      amount,
+      method: x.method?.trim() || 'UPI',
+      reference: x.reference?.trim() ?? '',
+      proof: x.proof,
+      proofName: x.proofName ?? 'screenshot',
+      note: x.note?.trim() ?? '',
+      at: now(),
+      by: me(),
+    });
+    const label = { advance: 'Advance', balance: 'Remaining fee', ads: 'Ads money' }[x.kind];
+    log(`${label} payment received`, 'Plan', `${clientName(p.clientId)} · ${money(amount)}`, p.id);
     const owner = db.clients.find((c) => c.id === p.clientId);
-    if (which === 'advance' && i.status === 'Received' && was !== 'Received' && owner && !owner.active) {
+    if (x.kind === 'advance' && owner && !owner.active) {
       owner.active = true;
       owner.statusHistory = [{ active: true, at: now(), reason: 'Advance payment received', by: 'system' }, ...(owner.statusHistory ?? [])];
     }
+    persist();
+    return clone(p);
+  },
+  async removePlanPayment(planId, paymentId, reason) {
+    const p = db.plans.find((y) => y.id === planId);
+    if (!p) throw new Error('Plan not found');
+    if (level() !== 'admin') throw new Error('Only Admin can remove a payment');
+    if (!reason?.trim()) throw new Error('Give a reason for removing this payment');
+    const x = p.payments.find((y) => y.id === paymentId);
+    if (!x) throw new Error('Payment not found');
+    if (x.kind === 'advance' && p.payments.some((y) => y.kind === 'balance')) throw new Error('Remove the remaining fee payments first');
+    if (x.kind === 'ads') {
+      const after = adsBalance({ ...p, payments: p.payments.filter((y) => y.id !== paymentId) }, db.contents);
+      if (after.left < 0) throw new Error('This ads money is already given to campaigns. Lower those ads amounts first.');
+    }
+    p.payments = p.payments.filter((y) => y.id !== paymentId);
+    log('Removed payment', 'Plan', `${clientName(p.clientId)} · ${money(x.amount)} · ${reason.trim()}`, p.id);
+    persist();
+    return clone(p);
+  },
+  async setBalanceDueDate(planId, date) {
+    const p = db.plans.find((y) => y.id === planId);
+    if (!p) throw new Error('Plan not found');
+    if (!canPay()) throw new Error('Only Admin or Finance can change the due date');
+    p.balanceDueDate = date;
+    log('Changed remaining fee due date', 'Plan', `${clientName(p.clientId)} · ${date}`, p.id);
     persist();
     return clone(p);
   },
@@ -267,16 +430,19 @@ export const mockApi: Api = {
     );
   },
   async saveContent(c: NewContent) {
+    if (c.ads) c = { ...c, ads: adsReady(c.ads) };
     let rec = c.id ? db.contents.find((x) => x.id === c.id) : undefined;
     if (rec) {
       const { stages: _s, ...rest } = c;
       void _s;
+      if (rest.ads) checkAdsMoney(rec, rest.ads);
       Object.assign(rec, rest);
       rec.stages = syncStages(rec.stages, rec.format, rec.generalPost, rec.publish.scheduledAt, rec.managerId);
       log('Updated content', 'Content', rec.name, rec.id);
     } else {
       const plan = db.plans.find((p) => p.id === c.planId);
       if (!advanceReceived(plan) && level() !== 'admin') throw new Error('The calendar opens once the advance payment is received');
+      if (c.ads?.enabled) checkAdsMoney({ ...(c as Content), id: '', ads: { ...c.ads, enabled: false } }, c.ads);
       const n = Math.max(0, ...db.contents.map((x) => Number(x.code?.slice(3)) || 0)) + 1;
       rec = { ...c, code: `CT-${String(n).padStart(4, '0')}`, id: uid('k'), createdAt: toISO(new Date()) } as Content;
       db.contents.push(rec);
@@ -294,9 +460,7 @@ export const mockApi: Api = {
   async updateStage(contentId, key, patch, event) {
     const c = content(contentId);
     const s = stageOf(c, key);
-    const before = s.status;
-    const to = patch.status;
-    const changed = !!to && to !== before;
+    if (patch.status && patch.status !== s.status) throw new Error('Use the stage buttons to change the step');
 
     // Stage work fields are merged; anything the system sets itself is ignored.
     if (patch.script) s.script = { text: '', docLink: '', refLinks: '', ...s.script, ...strip(patch.script, SYSTEM_FIELDS.script) };
@@ -311,79 +475,85 @@ export const mockApi: Api = {
         ...strip(patch.capture, SYSTEM_FIELDS.capture),
       };
     if (patch.work) Object.assign(workOf(s), strip(patch.work, SYSTEM_FIELDS.work));
-
-    if (changed) {
-      if (!STAGE_FLOW[key].includes(to)) throw new Error(`Unknown status: ${to}`);
-      const lock = lockReason(
-        c,
-        s,
-        db.plans.find((p) => p.id === c.planId),
-      );
-      const override = !!lock && level() === 'admin' && !!event?.override && !!event.reason.trim();
-      if (lock && !override) throw new Error(lock);
-      const blocker = statusBlocker(c, s, to, level());
-      if (blocker) throw new Error(blocker);
-      if ((REASON_STATUSES.includes(to) || override) && !event?.reason.trim()) throw new Error('A reason is required');
-      s.history.push({
-        at: now(),
-        type: 'Status',
-        from: s.plannedAt,
-        reason: event?.reason ?? '',
-        fromStatus: before,
-        toStatus: to,
-        by: me(),
-        override: override || undefined,
-      });
-    } else if (event && event.type !== 'Status') {
-      s.history.push({ at: now(), type: event.type, from: s.plannedAt, to: event.to, reason: event.reason, by: me() });
-    }
+    if (event) s.history.push({ at: now(), type: event.type, from: s.plannedAt, to: event.to, reason: event.reason, by: me() });
 
     if (patch.plannedAt) s.plannedAt = patch.plannedAt;
     if (patch.assigneeIds) s.assigneeIds = patch.assigneeIds;
     if (patch.notes != null) s.notes = patch.notes;
     if (patch.delayReason != null) s.delayReason = patch.delayReason;
+    log(event ? `${event.type} ${s.name.toLowerCase()}` : `Updated ${s.name.toLowerCase()}`, 'Content', c.name, c.id);
+    persist();
+    return clone(c);
+  },
+  async stageAction(contentId, key, actionId, input) {
+    const c = content(contentId);
+    const s = stageOf(c, key);
+    const a = findAction(key, actionId);
+    if (!a) throw new Error('Unknown step');
+    // Someone else may have moved the stage in the meantime: only the current step's buttons work.
+    if (a.from !== s.status) throw new Error(`${s.name} is now at "${s.status}". Refresh and try again.`);
+    const reason = input?.reason?.trim() ?? '';
+    const lock =
+      a.from === NOT_STARTED
+        ? lockReason(
+            c,
+            s,
+            db.plans.find((p) => p.id === c.planId),
+          )
+        : null;
+    const override = !!lock && level() === 'admin' && !!input?.override;
+    if (lock && !override) throw new Error(lock);
+    if (override && !reason) throw new Error('Add a reason for starting a locked stage');
+    if (a.id === 'reopen' && level() !== 'admin') throw new Error('Only Admin can reopen a finished stage');
+    const blocker = actionBlocker(c, s, a, level(), me());
+    if (blocker) throw new Error(blocker);
+    if (a.back && !reason) throw new Error('Write the reason');
 
-    if (changed) {
-      s.status = to;
-      // Times and names below are always set here, never typed in.
-      if (to === DONE_STATUS[key]) s.actualAt = now();
-      else if (before === DONE_STATUS[key]) s.actualAt = undefined;
-      if (key === 'script') {
-        if ((to === 'Approved' || to === 'Completed') && s.script && !s.script.approvedAt) {
-          s.script.approvedAt = now();
-          s.script.approvedBy = me();
-        }
-        if (['Planning', 'Prepared', 'Update requested'].includes(to) && s.script) {
-          s.script.approvedAt = undefined;
-          s.script.approvedBy = undefined;
-        }
-      }
-      if (key === 'shoot' && s.capture) {
-        if (to === 'Uploaded' && !s.capture.uploadedAt) {
-          s.capture.uploadedAt = now();
-          s.capture.uploadedBy = me();
-        }
-        if (to === 'Checked') {
-          s.capture.checkedAt = now();
-          s.capture.checkedBy = me();
-        }
-      }
-      if (key === 'publish') {
-        c.publish.status = to as Content['publish']['status'];
-        c.publish.postedAt = to === 'Posted' ? now() : undefined;
-      }
-      if (to === DONE_STATUS[key]) s.delayReason = undefined;
+    const at = now();
+    s.history.push({
+      at,
+      type: 'Status',
+      from: s.plannedAt,
+      reason,
+      fromStatus: s.status,
+      toStatus: a.to,
+      by: me(),
+      override: override || undefined,
+      back: a.back,
+      action: a.label,
+    });
+    s.status = a.to;
+    // Times and names below are always set here, never typed in.
+    if (a.to === DONE) {
+      s.actualAt = at;
+      s.delayReason = undefined;
+    } else s.actualAt = undefined;
+
+    if (key === 'script' && s.script) {
+      if (a.id === 'teamOk') Object.assign(s.script, { approvedAt: at, approvedBy: me() });
+      if (a.back) Object.assign(s.script, { approvedAt: undefined, approvedBy: undefined });
     }
-    log(
-      changed
-        ? `${s.name}: ${to}`
-        : event && event.type !== 'Status'
-          ? `${event.type} ${s.name.toLowerCase()}`
-          : `Updated ${s.name.toLowerCase()}`,
-      'Content',
-      c.name,
-      c.id,
-    );
+    if (key === 'shoot') {
+      const cap = (s.capture ??= { footageTypes: ['Camera'], driveLink: '', folderName: '', files: 0 });
+      if (a.id === 'upload') Object.assign(cap, { uploadedAt: at, uploadedBy: me() });
+      if (a.id === 'check') Object.assign(cap, { checkedAt: at, checkedBy: me() });
+      if (a.id === 'fix') Object.assign(cap, { checkedAt: undefined, checkedBy: undefined });
+    }
+    if (key === 'edit' || key === 'design') {
+      const w = workOf(s);
+      if (a.id === 'teamBack') w.corrections.push({ round: w.corrections.length + 1, notes: reason, by: me(), at });
+      if (a.id === 'teamOk') Object.assign(w, { client: 'Pending', clientNote: '', clientAt: undefined });
+      if (a.id === 'clientBack')
+        Object.assign(w, { client: 'Changes requested', clientNote: reason, clientAt: at, sharedWithSmmAt: undefined });
+      // Client approval completes the stage and hands the final file to the Social Media Manager.
+      if (a.id === 'clientOk') Object.assign(w, { client: 'Approved', clientNote: reason, clientAt: at, sharedWithSmmAt: at });
+      if (a.id === 'reopen') w.sharedWithSmmAt = undefined;
+    }
+    if (key === 'publish') {
+      c.publish.status = a.to === DONE ? 'Posted' : a.to === 'Scheduled' ? 'Scheduled' : 'Not prepared';
+      c.publish.postedAt = a.to === DONE ? at : undefined;
+    }
+    log(`${s.name}: ${a.label}${reason ? ` · ${reason}` : ''}`, 'Content', c.name, c.id);
     persist();
     return clone(c);
   },
@@ -396,44 +566,6 @@ export const mockApi: Api = {
     w.versions.push({ no, link: v.link.trim(), notes: v.notes, by: me(), at: now() });
     note(s, `Version ${no} uploaded${v.notes ? `: ${v.notes}` : ''}`);
     log(`${s.name}: version ${no} uploaded`, 'Content', c.name, c.id);
-    persist();
-    return clone(c);
-  },
-  async addCorrection(contentId, key, notes) {
-    const c = content(contentId);
-    const s = stageOf(c, key);
-    if (!notes.trim()) throw new Error('Write what needs to change');
-    const w = workOf(s);
-    const round = w.corrections.length + 1;
-    w.corrections.push({ round, notes: notes.trim(), by: me(), at: now() });
-    note(s, `Correction round ${round}: ${notes.trim()}`);
-    log(`${s.name}: correction round ${round}`, 'Content', c.name, c.id);
-    persist();
-    return clone(c);
-  },
-  async setClientResponse(contentId, key, response, text) {
-    const c = content(contentId);
-    const s = stageOf(c, key);
-    const w = workOf(s);
-    if (!w.versions.length) throw new Error('Upload the edited file first');
-    if (response === 'Changes requested' && !text.trim()) throw new Error('Write the changes the client asked for');
-    w.client = response;
-    w.clientNote = text.trim();
-    w.clientAt = now();
-    if (response === 'Changes requested') w.sharedWithSmmAt = undefined;
-    note(s, `Client: ${response}${text.trim() ? ` · ${text.trim()}` : ''}`);
-    log(`${s.name}: client ${response.toLowerCase()}`, 'Content', c.name, c.id);
-    persist();
-    return clone(c);
-  },
-  async shareWithSmm(contentId, key) {
-    const c = content(contentId);
-    const s = stageOf(c, key);
-    const w = workOf(s);
-    if (!(w.client === 'Approved' || w.client === 'No changes')) throw new Error('The client has not approved the file yet');
-    w.sharedWithSmmAt = now();
-    note(s, 'Final file shared with the Social Media Manager');
-    log(`${s.name}: shared with SMM`, 'Content', c.name, c.id);
     persist();
     return clone(c);
   },
@@ -453,12 +585,16 @@ export const mockApi: Api = {
     persist();
     return clone(c);
   },
-  async saveAds(contentId, ads) {
+  async saveAds(contentId, input) {
     const c = content(contentId);
-    if (ads.enabled && ads.status === 'Ads stopped') {
+    const ads = adsReady(input);
+    checkAdsMoney(c, ads);
+    // Steps go in order: Not started → Set up → Running ⇄ Paused → Completed.
+    if (ads.enabled && ads.status !== c.ads.status && !ADS_NEXT[c.ads.status]?.includes(ads.status))
+      throw new Error(`Meta Ads can't go from "${c.ads.status}" to "${ads.status}"`);
+    if (ads.enabled && ads.status === 'Completed') {
       const r = ads.results;
-      if (!r || r.leadsCount == null || !(r.spend > 0) || r.smmAmount == null)
-        throw new Error('When ads are stopped, enter the leads count, the amount spent and the SMM amount');
+      if (!r || r.leadsCount == null || !(r.spend > 0)) throw new Error('To complete the ads, enter the leads count and the amount spent');
     }
     const r = ads.results;
     if (r && (r.convertedCount ?? 0) > (r.leadsCount ?? 0)) throw new Error('Converted leads can’t be more than the total leads');
@@ -468,6 +604,54 @@ export const mockApi: Api = {
       history.push({ at: now(), type: 'Status', from: ads.startAt, reason: '', fromStatus: c.ads.status, toStatus: ads.status, by: me() });
     c.ads = { ...ads, history };
     log(`Ads: ${ads.enabled ? ads.status : 'off'}`, 'Content', c.name, c.id);
+    persist();
+    return clone(c);
+  },
+  async rerunAds(contentId, run) {
+    const c = content(contentId);
+    if (!c.ads.enabled || c.ads.status !== 'Completed') throw new Error('An ad can be run again once it is completed');
+    if (!run.reason?.trim()) throw new Error('Note what the client asked for');
+    if (!run.startAt || !run.endAt || run.endAt <= run.startAt) throw new Error('Set the new start and end');
+    const runs = [
+      ...(c.ads.runs ?? []),
+      {
+        no: (c.ads.runs?.length ?? 0) + 1,
+        amount: c.ads.amount,
+        startAt: c.ads.startAt,
+        endAt: c.ads.endAt,
+        results: c.ads.results,
+        closedAt: now(),
+        closedBy: me(),
+      },
+    ];
+    // The finished run now counts as used money; check the new amount against what is left.
+    const next = { ...c.ads, runs, amount: Math.round(Number(run.amount) || 0) };
+    if (next.amount <= 0) throw new Error('Enter the ads amount for the new run');
+    const plan = db.plans.find((p) => p.id === c.planId);
+    const b = adsBalance(
+      plan,
+      db.contents.map((x) => (x.id === c.id ? { ...x, ads: { ...next, enabled: false } } : x)),
+    );
+    if (next.amount > b.left)
+      throw new Error(`Only ${money(Math.max(0, b.left))} of ads money is left for this plan. Record the client's new ads payment first.`);
+    c.ads = {
+      ...next,
+      startAt: run.startAt,
+      endAt: run.endAt,
+      status: 'Set up',
+      results: undefined,
+      history: [
+        ...(c.ads.history ?? []),
+        {
+          at: now(),
+          type: 'Note',
+          from: run.startAt,
+          reason: `Run ${runs.length + 1} started: ${money(next.amount)}. ${run.reason.trim()}`,
+          by: me(),
+        },
+      ],
+    };
+    log(`Ads run ${runs.length + 1}`, 'Content', `${c.name} · ${money(next.amount)}`, c.id);
     persist();
     return clone(c);
   },
@@ -531,38 +715,72 @@ export const mockApi: Api = {
   },
 
   async listInvoices() {
-    return clone(db.invoices);
+    if (syncPlanInvoices()) persist();
+    return clone(db.invoices.map(withPlan));
   },
   async saveInvoice(i) {
+    syncPlanInvoices();
     let rec = i.id ? db.invoices.find((x) => x.id === i.id) : undefined;
-    if (rec) Object.assign(rec, i);
-    else {
-      const n = db.invoices.length + 1;
-      rec = {
-        number: `INV-${String(n).padStart(3, '0')}`,
-        issueDate: toISO(new Date()).slice(0, 10),
-        dueDate: '',
-        payments: [],
-        note: '',
-        ...i,
-        id: uid('i'),
-      } as any;
-      db.invoices.push(rec!);
+    if (rec?.kind === 'plan') {
+      // A plan invoice follows its plan; only the note can be changed here.
+      rec.note = i.note ?? rec.note;
+    } else {
+      const lines = (i.lines ?? []).filter((l) => l.label?.trim() && l.amount > 0);
+      const amount = lines.length ? lines.reduce((s2, l) => s2 + l.amount, 0) : Math.round(i.amount || 0);
+      if (!i.clientId) throw new Error('Choose a client');
+      if (amount <= 0) throw new Error('Add at least one line with an amount');
+      if (rec) Object.assign(rec, { ...i, lines, amount, kind: 'extra' });
+      else {
+        rec = {
+          issueDate: toISO(new Date()).slice(0, 10),
+          dueDate: '',
+          note: '',
+          ...i,
+          lines,
+          amount,
+          kind: 'extra',
+          payments: [],
+          number: nextInvoiceNo(),
+          id: uid('i'),
+        } as Invoice;
+        db.invoices.push(rec);
+      }
     }
-    log('Saved invoice', 'Billing', `${rec!.number} · ${clientName(rec!.clientId)}`, rec!.id);
+    log(i.id ? 'Updated invoice' : 'Created invoice', 'Billing', `${rec.number} · ${clientName(rec.clientId)}`, rec.id);
     persist();
-    return clone(rec!);
+    return clone(withPlan(rec));
   },
   async addPayment(invoiceId, p) {
     const inv = db.invoices.find((x) => x.id === invoiceId);
     if (!inv) throw new Error('Invoice not found');
-    inv.payments.push({ ...p, id: uid('pay') });
-    log('Recorded payment', 'Billing', `${inv.number} · ₹${p.amount}`, inv.id);
+    if (inv.kind === 'plan') throw new Error("Record this invoice's payments in its payment cards (advance, remaining fee, ads budget)");
+    if (!canPay()) throw new Error('Only Admin or Finance can record payments');
+    const amount = Math.round(Number(p.amount) || 0);
+    if (amount <= 0) throw new Error('Enter the amount received');
+    if (!p.proof?.startsWith('data:image')) throw new Error('Upload the payment screenshot');
+    const due = inv.amount - inv.payments.reduce((s2, x) => s2 + x.amount, 0);
+    if (amount > due) throw new Error(`Only ${money(Math.max(0, due))} is left to pay on this invoice`);
+    inv.payments.push({ ...p, amount, id: uid('pay'), by: me() });
+    log('Recorded payment', 'Billing', `${inv.number} · ${money(amount)}`, inv.id);
+    persist();
+    return clone(inv);
+  },
+  async removePayment(invoiceId, paymentId, reason) {
+    const inv = db.invoices.find((x) => x.id === invoiceId);
+    if (!inv) throw new Error('Invoice not found');
+    if (level() !== 'admin') throw new Error('Only Admin can remove a payment');
+    if (!reason.trim()) throw new Error('Write the reason');
+    const pay = inv.payments.find((x) => x.id === paymentId);
+    inv.payments = inv.payments.filter((x) => x.id !== paymentId);
+    log('Removed payment', 'Billing', `${inv.number} · ${money(pay?.amount ?? 0)} · ${reason.trim()}`, inv.id);
     persist();
     return clone(inv);
   },
   async deleteInvoice(id) {
+    const inv = db.invoices.find((x) => x.id === id);
+    if (inv?.kind === 'plan') throw new Error('This invoice belongs to a plan. It goes away only if the plan is deleted.');
     db.invoices = db.invoices.filter((x) => x.id !== id);
+    if (inv) log('Deleted invoice', 'Billing', `${inv.number} · ${clientName(inv.clientId)}`, id);
     persist();
   },
   async listExpenses() {

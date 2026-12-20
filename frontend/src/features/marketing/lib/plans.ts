@@ -1,6 +1,7 @@
 import { Content, Format, MarketingPlan, PlanStatus } from '@/features/marketing/types';
-import { DONE_STATUS, isStarted } from '@/features/marketing/lib/content';
+import { DONE, isStarted } from '@/features/marketing/lib/content';
 import { today } from '@/shared/lib/dates';
+import { adsTotals } from './payments';
 
 export const planStatus = (p: MarketingPlan): PlanStatus => (p.status === 'Active' && p.endDate < today() ? 'Completed' : p.status);
 
@@ -19,7 +20,7 @@ export interface Counter {
 
 /** Deliverable counters for one format. A script is never a video, an edit is never a post, a scheduled post is not posted. */
 export const formatCounter = (items: Content[], total: number): Counter => {
-  const approved = (c: Content) => c.stages.some((s) => (s.key === 'edit' || s.key === 'design') && s.status === DONE_STATUS[s.key]);
+  const approved = (c: Content) => c.stages.some((s) => (s.key === 'edit' || s.key === 'design') && s.status === DONE);
   return {
     total,
     planned: items.length,
@@ -33,8 +34,9 @@ export const formatCounter = (items: Content[], total: number): Counter => {
 export const planQuota = (p: MarketingPlan, contents: Content[]) => {
   const mine = contents.filter((c) => c.planId === p.id);
   const of = (f: Format) => mine.filter((c) => c.format === f);
-  const adsUsed = mine.filter((c) => c.ads.enabled).reduce((s, c) => s + (c.ads.results?.spend ?? 0), 0);
-  const adsPlanned = mine.filter((c) => c.ads.enabled).reduce((s, c) => s + (c.ads.amount || 0), 0);
+  // Every run of every ad counts: earlier runs and the current one.
+  const adsUsed = mine.reduce((s, c) => s + adsTotals(c).spent, 0);
+  const adsPlanned = mine.reduce((s, c) => s + adsTotals(c).amount, 0);
   return {
     reels: formatCounter(of('reel'), p.reels),
     posts: formatCounter(of('poster'), p.posts),

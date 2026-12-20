@@ -4,6 +4,8 @@ import type { Client } from '@/shared/types/index';
 import { isDone, isStarted } from '@/features/marketing/lib/content';
 import { isStageLate } from '@/features/marketing/lib/delay';
 import { planQuota } from '@/features/marketing/lib/plans';
+import { advanceReceived, serviceFee } from '@/features/marketing/lib/payments';
+import { money } from '@/shared/lib/format';
 import { today } from '@/shared/lib/dates';
 import { cn } from '@/shared/lib/cn';
 import { Card, Empty, Table, Td, Th, Tr } from '@/shared/ui';
@@ -20,8 +22,7 @@ const TONE: Record<Cell['tone'], string> = {
 
 const COLS: [StageKey[], string][] = [
   [['script'], 'Script'],
-  [['schedule'], 'Shoot schedule'],
-  [['shoot'], 'Shoot & upload'],
+  [['shoot'], 'Shoot'],
   [['edit', 'design'], 'Editing'],
   [['publish'], 'Posting'],
 ];
@@ -39,19 +40,19 @@ const stageCell = (items: Content[], keys: StageKey[], now: number): Cell => {
 };
 
 const paymentCell = (p: MarketingPlan): Cell => {
-  if (p.advance.status === 'Received' && p.balance.status === 'Received') return { tone: 'green', text: 'Paid' };
-  if (p.advance.status === 'Received')
-    return p.balance.dueDate < today() ? { tone: 'red', text: '2nd due' } : { tone: 'amber', text: 'Advance in' };
-  return p.advance.dueDate < today() ? { tone: 'red', text: 'No advance' } : { tone: 'grey', text: 'Pending' };
+  const fee = serviceFee(p);
+  if (!advanceReceived(p)) return p.startDate < today() ? { tone: 'red', text: 'No advance' } : { tone: 'grey', text: 'Pending' };
+  if (fee.due === 0) return { tone: 'green', text: 'Paid' };
+  return p.balanceDueDate < today() ? { tone: 'red', text: `${money(fee.due)} due` } : { tone: 'amber', text: `${money(fee.due)} due` };
 };
 
 const adsCell = (items: Content[]): Cell => {
   const a = items.filter((c) => c.ads.enabled);
   if (!a.length) return { tone: 'none', text: '—' };
-  const stopped = a.filter((c) => c.ads.status === 'Ads stopped').length;
+  const stopped = a.filter((c) => c.ads.status === 'Completed').length;
   const text = `${stopped}/${a.length}`;
   if (stopped === a.length) return { tone: 'green', text };
-  if (a.some((c) => c.ads.status !== 'Not done')) return { tone: 'amber', text };
+  if (a.some((c) => c.ads.status !== 'Not started')) return { tone: 'amber', text };
   return { tone: 'grey', text };
 };
 

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { adsTotals } from '@/features/marketing/lib/payments';
 import { Search, X } from 'lucide-react';
 import { ADS_STATUSES } from '@/features/marketing/constants';
 import { FORMAT_LABEL } from '@/features/marketing/lib/content';
@@ -28,12 +29,17 @@ import {
 /** Numbers for one campaign: what was approved, what was spent, how many leads came in. */
 const pct = (part: number, whole: number) => (whole ? `${Math.round((part / whole) * 100)}%` : '—');
 
+/** Every run of the ad added together. */
 const numbers = (c: Content) => {
-  const r = c.ads.results;
-  const spent = r?.spend ?? 0;
-  const leads = r?.leadsCount ?? 0;
-  const converted = r?.convertedCount ?? 0;
-  return { approved: c.ads.amount || 0, spent, leads, converted, smm: r?.smmAmount ?? 0, cpl: leads ? Math.round(spent / leads) : 0 };
+  const t = adsTotals(c);
+  return {
+    approved: t.amount,
+    spent: t.spent,
+    leads: t.leads,
+    converted: t.converted,
+    runs: t.runs,
+    cpl: t.leads ? Math.round(t.spent / t.leads) : 0,
+  };
 };
 
 /** Meta Ads across all clients, as numbers only: amount, spend, leads count, cost per lead. */
@@ -76,10 +82,9 @@ export function AdsPage() {
         spent: s.spent + n.spent,
         leads: s.leads + n.leads,
         converted: s.converted + n.converted,
-        smm: s.smm + n.smm,
       };
     },
-    { approved: 0, spent: 0, leads: 0, converted: 0, smm: 0 },
+    { approved: 0, spent: 0, leads: 0, converted: 0 },
   );
 
   return (
@@ -181,7 +186,6 @@ export function AdsPage() {
                     <Th className="text-right">Converted</Th>
                     <Th className="text-right">Conversion</Th>
                     <Th className="text-right">Cost / lead</Th>
-                    <Th className="text-right">SMM amount</Th>
                   </Tr>
                 </thead>
                 <tbody>
@@ -198,6 +202,7 @@ export function AdsPage() {
                         <Td>{clientName(c.clientId)}</Td>
                         <Td>
                           <Tag s={c.ads.status} />
+                          {n.runs > 1 && <div className="mt-1 text-xs text-muted-foreground">{n.runs} runs</div>}
                         </Td>
                         <Td className="text-xs whitespace-nowrap">
                           {c.ads.startAt ? fmtDate(c.ads.startAt) : '—'}
@@ -209,7 +214,6 @@ export function AdsPage() {
                         <Td className="text-right font-semibold text-success">{n.leads ? n.converted : '—'}</Td>
                         <Td className="text-right">{pct(n.converted, n.leads)}</Td>
                         <Td className="text-right">{n.cpl ? money(n.cpl) : '—'}</Td>
-                        <Td className="text-right">{n.smm ? money(n.smm) : '—'}</Td>
                       </Tr>
                     );
                   })}
@@ -223,7 +227,6 @@ export function AdsPage() {
                     <Td className="text-right text-success">{tot.converted}</Td>
                     <Td className="text-right">{pct(tot.converted, tot.leads)}</Td>
                     <Td className="text-right">{tot.leads ? money(Math.round(tot.spent / tot.leads)) : '—'}</Td>
-                    <Td className="text-right">{money(tot.smm)}</Td>
                   </Tr>
                 </tfoot>
               </Table>

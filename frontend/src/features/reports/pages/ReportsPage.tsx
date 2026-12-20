@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { adsTotals } from '@/features/marketing/lib/payments';
 import { isDone } from '@/features/marketing/lib/content';
 import { GRACE_MS, publishDelay, stageDelay } from '@/features/marketing/lib/delay';
 import { api } from '@/shared/api/index';
@@ -55,9 +56,9 @@ export function ReportsPage() {
             cc.length,
             cc.filter((x) => x.publish.status === 'Posted').length,
             cc.flatMap((x) => x.stages).filter((s) => stageDelay(s) > GRACE_MS && s.status !== 'Skipped').length,
-            money(cc.reduce((s, x) => s + (x.ads.enabled ? x.ads.amount : 0), 0)),
-            cc.reduce((s, x) => s + (x.ads.results?.leadsCount ?? 0), 0),
-            cc.reduce((s, x) => s + (x.ads.results?.convertedCount ?? 0), 0),
+            money(cc.reduce((s, x) => s + adsTotals(x).amount, 0)),
+            cc.reduce((s, x) => s + adsTotals(x).leads, 0),
+            cc.reduce((s, x) => s + adsTotals(x).converted, 0),
             money(ci.reduce((s, i) => s + i.amount, 0)),
             money(ci.reduce((s, i) => s + paidOf(i), 0)),
           ];
@@ -156,27 +157,25 @@ export function ReportsPage() {
           'Converted',
           'Conversion %',
           'Cost / lead',
-          'SMM amount',
         ],
         rows: contents
           .filter((c) => c.ads.enabled)
           .map((c) => {
-            const r = c.ads.results;
+            const t = adsTotals(c);
             return [
-              c.name,
+              c.name + (t.runs > 1 ? ` (${t.runs} runs)` : ''),
               cn(c.clientId),
-              money(c.ads.amount),
+              money(t.amount),
               c.ads.status,
-              fmtDT(c.ads.startAt),
+              fmtDT(c.ads.runs?.[0]?.startAt ?? c.ads.startAt),
               fmtDT(c.ads.endAt),
-              r?.reach ?? '—',
-              r?.clicks ?? '—',
-              r ? money(r.spend) : '—',
-              r?.leadsCount ?? 0,
-              r?.convertedCount ?? 0,
-              r?.leadsCount ? `${Math.round(((r.convertedCount ?? 0) / r.leadsCount) * 100)}%` : '—',
-              r?.leadsCount ? money(Math.round(r.spend / r.leadsCount)) : '—',
-              r ? money(r.smmAmount ?? 0) : '—',
+              t.reach,
+              t.clicks,
+              money(t.spent),
+              t.leads,
+              t.converted,
+              t.leads ? `${Math.round((t.converted / t.leads) * 100)}%` : '—',
+              t.leads ? money(Math.round(t.spent / t.leads)) : '—',
             ];
           }),
       };

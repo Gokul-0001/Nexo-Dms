@@ -2,19 +2,17 @@ import { useState } from 'react';
 import { Content, MarketingPlan, Platform } from '@/features/marketing/types';
 import { GRACE_MS, publishDelay } from '@/features/marketing/lib/delay';
 import { PLATFORMS, REMINDERS } from '@/features/marketing/constants';
-import { STAGE_FLOW } from '@/features/marketing/lib/content';
 import { api } from '@/shared/api/index';
 import { durationText, fmtDT } from '@/shared/lib/dates';
 import { useToast } from '@/shared/hooks/toast';
 import { Actions, Badge, Button, Card, Field, FormRow, Input, Modal, Note, Pill, Select, Tag, Textarea } from '@/shared/ui';
-import { StageStatusModal } from './StageStatusModal';
+import { NextStep } from './StageFlow';
 
 /** Stage 6: platform, caption, hashtags, schedule and the live link. The status is the Posting stage's status. */
 export function PublishTab({ c, plan, edit }: { c: Content; plan?: MarketingPlan; edit: boolean }) {
   const [resched, setResched] = useState(false);
   const [at, setAt] = useState(c.publish.scheduledAt);
   const [reason, setReason] = useState('');
-  const [changeTo, setChangeTo] = useState<string | null>(null);
   const p = c.publish;
   const [f, setF] = useState({ platforms: p.platforms, caption: p.caption, hashtags: p.hashtags, liveLink: p.liveLink });
   const toast = useToast();
@@ -31,15 +29,7 @@ export function PublishTab({ c, plan, edit }: { c: Content; plan?: MarketingPlan
           </div>
           <div>
             <div className="text-xs text-muted-foreground">Posting status</div>
-            {stage && edit ? (
-              <Select value={stage.status} onChange={(e) => setChangeTo(e.target.value)}>
-                {STAGE_FLOW.publish.map((x) => (
-                  <option key={x}>{x}</option>
-                ))}
-              </Select>
-            ) : (
-              <Tag s={p.status} />
-            )}
+            <Tag s={stage?.status ?? p.status} />
           </div>
           <div>
             <div className="text-xs text-muted-foreground">Reminder</div>
@@ -57,9 +47,9 @@ export function PublishTab({ c, plan, edit }: { c: Content; plan?: MarketingPlan
           </div>
         )}
         {p.status !== 'Posted' && d > GRACE_MS && (
-          <Note tone="danger">Not posted: {durationText(d)} past the scheduled time. Set the status to Incomplete with the reason.</Note>
+          <Note tone="danger">Not posted: {durationText(d)} past the scheduled time. Add the reason on the Posting stage.</Note>
         )}
-        {p.status === 'Incomplete' && stage?.history.at(-1)?.reason && <Note tone="danger">Reason: {stage.history.at(-1)?.reason}</Note>}
+        {stage && stage.status !== 'Completed' && <NextStep key={stage.status} c={c} s={stage} plan={plan} edit={edit} />}
         {edit && (
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <Button
@@ -165,7 +155,6 @@ export function PublishTab({ c, plan, edit }: { c: Content; plan?: MarketingPlan
           </Actions>
         </Modal>
       )}
-      {changeTo && stage && <StageStatusModal c={c} stage={stage} plan={plan} to={changeTo} onClose={() => setChangeTo(null)} />}
     </div>
   );
 }

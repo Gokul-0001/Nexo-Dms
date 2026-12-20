@@ -1,4 +1,6 @@
+import { invBalance, invPaid, invStatus } from '@/features/finance/lib/invoiceStatus';
 import { useState } from 'react';
+import { adsTotals } from '@/features/marketing/lib/payments';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { PlanForm } from '@/features/marketing';
 import { api } from '@/shared/api/index';
@@ -8,7 +10,7 @@ import { useAuth } from '@/shared/hooks/auth';
 import { useQuery } from '@/shared/hooks/useQuery';
 import { fmtDT, fmtDate, today } from '@/shared/lib/dates';
 import { money } from '@/shared/lib/format';
-import { Card, Empty, StatCard, StatGrid, Table, Tabs, Td, Th, Tr, useConfirm } from '@/shared/ui';
+import { Card, Empty, StatCard, StatGrid, Table, Tabs, Tag, Td, Th, Tr, useConfirm } from '@/shared/ui';
 import { ClientEditModal } from '../components/ClientEditModal';
 import { ClientHero } from '../components/ClientHero';
 import { ClientMarketing } from '../components/ClientMarketing';
@@ -52,8 +54,8 @@ export function ClientDetail() {
         a.entityId === client.id,
     )
     .slice(0, 40);
-  const leads = myContent.reduce((s, c) => s + (c.ads.results?.leadsCount ?? 0), 0);
-  const converted = myContent.reduce((s, c) => s + (c.ads.results?.convertedCount ?? 0), 0);
+  const leads = myContent.reduce((s, c) => s + adsTotals(c).leads, 0);
+  const converted = myContent.reduce((s, c) => s + adsTotals(c).converted, 0);
   const posted = myContent.filter((c) => c.publish.status === 'Posted').length;
   const running = myPlans.filter((p) => p.status === 'Active' && p.endDate >= today()).length;
   const due = myInv.reduce((s, i) => s + i.amount - i.payments.reduce((x, p) => x + p.amount, 0), 0);
@@ -111,6 +113,8 @@ export function ClientDetail() {
           plans={myPlans}
           contents={myContent}
           canCreatePlan={can('plans', 'create')}
+          socials={client.socials ?? []}
+          canSeePasswords={can('clients', 'edit')}
           onNewPlan={() => setNewPlan(true)}
         />
       )}
@@ -118,25 +122,36 @@ export function ClientDetail() {
       {tab === 'billing' && (
         <Card>
           <h3>Invoices</h3>
+          <p className="mt-0 mb-3 text-xs text-muted-foreground">Click an invoice to open it, record payments or print it.</p>
           {myInv.length === 0 ? (
-            <Empty>No invoices.</Empty>
+            <Empty>No invoices yet. Each plan gets its invoice automatically.</Empty>
           ) : (
             <Table>
               <thead>
                 <Tr>
                   <Th>Invoice</Th>
-                  <Th>Amount</Th>
-                  <Th>Paid</Th>
+                  <Th>For</Th>
+                  <Th className="text-right">Amount</Th>
+                  <Th className="text-right">Received</Th>
+                  <Th className="text-right">Balance</Th>
                   <Th>Due</Th>
+                  <Th>Status</Th>
                 </Tr>
               </thead>
               <tbody>
                 {myInv.map((i) => (
-                  <Tr key={i.id}>
-                    <Td>{i.number}</Td>
-                    <Td>{money(i.amount)}</Td>
-                    <Td>{money(i.payments.reduce((s, p) => s + p.amount, 0))}</Td>
+                  <Tr key={i.id} className="cursor-pointer hover:[&>td]:bg-muted" onClick={() => nav(`/billing/${i.id}`)}>
+                    <Td>
+                      <b>{i.number}</b>
+                    </Td>
+                    <Td>{i.kind === 'plan' ? 'Plan fee & ads budget' : 'Extra work'}</Td>
+                    <Td className="text-right">{money(i.amount)}</Td>
+                    <Td className="text-right">{money(invPaid(i))}</Td>
+                    <Td className="text-right font-semibold">{money(invBalance(i))}</Td>
                     <Td>{fmtDate(i.dueDate)}</Td>
+                    <Td>
+                      <Tag s={invStatus(i)} />
+                    </Td>
                   </Tr>
                 ))}
               </tbody>

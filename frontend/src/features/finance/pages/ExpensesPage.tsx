@@ -1,4 +1,8 @@
 import { useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Search } from 'lucide-react';
+import { invPaid } from '@/features/finance/lib/invoiceStatus';
+import { planLabel } from '@/features/marketing/lib/plans';
 import { Expense } from '@/shared/types/index';
 import { api } from '@/shared/api/index';
 import { fmtDate, today } from '@/shared/lib/dates';
@@ -43,69 +47,134 @@ export function ExpensesPage() {
   const [f, setF] = useState<Partial<Expense> | null>(null);
   const [cf, setCf] = useState('');
   const [cat, setCat] = useState('');
+  const [pf, setPf] = useState('');
+  const [q, setQ] = useState('');
+  const nav = useNavigate();
+  const planName = (id?: string) => {
+    const p = plans.find((x) => x.id === id);
+    return p ? `${planLabel(p)} · ${fmtDate(p.startDate)}` : '';
+  };
+  const invoiceOf = (planId?: string) => (inv.data ?? []).find((i) => i.kind === 'plan' && i.planId === planId);
   const rows = (exp.data ?? [])
-    .filter((e) => (!cf || e.clientId === cf) && (!cat || e.category === cat))
+    .filter(
+      (e) =>
+        (!cf || e.clientId === cf) &&
+        (!cat || e.category === cat) &&
+        (!pf || (pf === 'none' ? !e.planId : e.planId === pf)) &&
+        (!q || `${e.description} ${e.category}`.toLowerCase().includes(q.toLowerCase())),
+    )
     .sort((a, b) => b.date.localeCompare(a.date));
-  const pg = usePagination(rows, cf + '|' + cat);
+  const pg = usePagination(rows, [cf, cat, pf, q].join('|'));
   const totalExp = (exp.data ?? []).reduce((s, e) => s + e.amount, 0);
-  const income = (inv.data ?? []).reduce((s, i) => s + i.payments.reduce((a, p) => a + p.amount, 0), 0);
-  const byClient = clients.map((c) => {
-    const e = (exp.data ?? []).filter((x) => x.clientId === c.id).reduce((s, x) => s + x.amount, 0);
-    const r = (inv.data ?? []).filter((i) => i.clientId === c.id).reduce((s, i) => s + i.payments.reduce((a, p) => a + p.amount, 0), 0);
-    return { c, e, r };
-  });
+  const income = (inv.data ?? []).reduce((s, i) => s + invPaid(i), 0);
+  // Per plan: received on its invoices (plan + extra) and expenses linked to it.
+  const byPlan = plans
+    .map((p) => ({
+      p,
+      r: (inv.data ?? []).filter((i) => i.planId === p.id).reduce((s, i) => s + invPaid(i), 0),
+      e: (exp.data ?? []).filter((x) => x.planId === p.id).reduce((s, x) => s + x.amount, 0),
+      invId: invoiceOf(p.id)?.id,
+    }))
+    .filter((x) => x.r > 0 || x.e > 0)
+    .sort((a, b) => b.p.startDate.localeCompare(a.p.startDate));
+  const general = (exp.data ?? []).filter((x) => !x.planId).reduce((s, x) => s + x.amount, 0);
   return (
     <div>
-      <PageHead title="Expenses" sub="Costs per client or general, including ads spend.">
+      <PageHead title="Expenses" sub="Costs per client and plan. Expenses linked to a plan show on its invoice with the profit.">
         {can('expenses', 'create') && (
           <Button onClick={() => setF({ date: today(), category: 'Ads spend', description: '', amount: 0 })}>+ Add expense</Button>
         )}
       </PageHead>
       <StatGrid cols={3}>
         <StatCard label="Total expenses" icon="expenses" value={money(totalExp)} />
-        <StatCard label="Payments received" icon="money" value={money(income)} />
+        <StatCard label="Payments received" icon="money" tone="success" value={money(income)} />
         <StatCard label="Net" icon="trend" tone={income - totalExp >= 0 ? 'success' : 'danger'} value={money(income - totalExp)} />
       </StatGrid>
       <Card>
-        <h3>By client</h3>
-        <Table>
-          <thead>
-            <Tr>
-              <Th>Client</Th>
-              <Th>Received</Th>
-              <Th>Expenses</Th>
-              <Th>Net</Th>
-            </Tr>
-          </thead>
-          <tbody>
-            {byClient.map(({ c, e, r }) => (
-              <Tr key={c.id}>
-                <Td>{c.businessName}</Td>
-                <Td>{money(r)}</Td>
-                <Td>{money(e)}</Td>
-                <Td style={{ color: r - e >= 0 ? 'var(--success)' : 'var(--danger)' }}>{money(r - e)}</Td>
+        <h3 className="m-0">Profit by plan</h3>
+        <p className="mt-1 mb-3 text-xs text-muted-foreground">
+          Money received on each plan's invoices minus the expenses linked to that plan. Click a row to open its invoice.
+        </p>
+        <div className="overflow-auto">
+          <Table>
+            <thead>
+              <Tr>
+                <Th>Client · plan</Th>
+                <Th className="text-right">Received</Th>
+                <Th className="text-right">Expenses</Th>
+                <Th className="text-right">Profit</Th>
               </Tr>
-            ))}
-          </tbody>
-        </Table>
+            </thead>
+            <tbody>
+              {byPlan.map(({ p, r, e, invId }) => (
+                <Tr
+                  key={p.id}
+                  className={invId ? 'cursor-pointer hover:[&>td]:bg-muted' : ''}
+                  onClick={() => invId && nav(`/billing/${invId}`)}
+                >
+                  <Td>
+                    {clients.find((c) => c.id === p.clientId)?.businessName}
+                    <div className="text-xs text-muted-foreground">{planName(p.id)}</div>
+                  </Td>
+                  <Td className="text-right">{money(r)}</Td>
+                  <Td className="text-right">{money(e)}</Td>
+                  <Td className={r - e >= 0 ? 'text-right font-semibold text-success' : 'text-right font-semibold text-danger'}>
+                    {money(r - e)}
+                  </Td>
+                </Tr>
+              ))}
+              {general > 0 && (
+                <Tr>
+                  <Td className="text-muted-foreground">General (not tied to a plan)</Td>
+                  <Td className="text-right">—</Td>
+                  <Td className="text-right">{money(general)}</Td>
+                  <Td className="text-right font-semibold text-danger">{money(-general)}</Td>
+                </Tr>
+              )}
+            </tbody>
+          </Table>
+        </div>
       </Card>
-      <Filters>
-        <Select value={cf} onChange={(e) => setCf(e.target.value)}>
-          <option value="">All clients</option>
-          {clients.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.businessName}
-            </option>
-          ))}
-        </Select>
-        <Select value={cat} onChange={(e) => setCat(e.target.value)}>
-          <option value="">All categories</option>
-          {CATS.map((c) => (
-            <option key={c}>{c}</option>
-          ))}
-        </Select>
-      </Filters>
       <Card>
+        <Filters className="items-center">
+          <div className="relative !min-w-[220px] flex-1">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input className="w-full pl-8" placeholder="Search description or category" value={q} onChange={(e) => setQ(e.target.value)} />
+          </div>
+          <Select
+            className="!w-[170px]"
+            value={cf}
+            onChange={(e) => {
+              setCf(e.target.value);
+              setPf('');
+            }}
+          >
+            <option value="">All clients</option>
+            {clients.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.businessName}
+              </option>
+            ))}
+          </Select>
+          <Select value={cat} onChange={(e) => setCat(e.target.value)}>
+            <option value="">All categories</option>
+            {CATS.map((c) => (
+              <option key={c}>{c}</option>
+            ))}
+          </Select>
+          <Select className="!w-[210px]" value={pf} onChange={(e) => setPf(e.target.value)}>
+            <option value="">All plans</option>
+            <option value="none">Not tied to a plan</option>
+            {plans
+              .filter((p) => !cf || p.clientId === cf)
+              .map((p) => (
+                <option key={p.id} value={p.id}>
+                  {cf ? '' : `${clients.find((c) => c.id === p.clientId)?.businessName} · `}
+                  {planName(p.id)}
+                </option>
+              ))}
+          </Select>
+        </Filters>
         {rows.length === 0 ? (
           <Empty>No expenses.</Empty>
         ) : (
@@ -117,8 +186,8 @@ export function ExpensesPage() {
                     <Th>Date</Th>
                     <Th>Category</Th>
                     <Th>Description</Th>
-                    <Th>Client</Th>
-                    <Th>Amount</Th>
+                    <Th>Client · plan</Th>
+                    <Th className="text-right">Amount</Th>
                     <Th />
                   </Tr>
                 </thead>
@@ -132,8 +201,19 @@ export function ExpensesPage() {
                       <Td>{e.description}</Td>
                       <Td>
                         {clients.find((c) => c.id === e.clientId)?.businessName ?? <span className="text-muted-foreground">General</span>}
+                        {e.planId && (
+                          <div className="text-xs">
+                            {invoiceOf(e.planId) ? (
+                              <Link className="text-primary" to={`/billing/${invoiceOf(e.planId)!.id}`}>
+                                {planName(e.planId)} · {invoiceOf(e.planId)!.number}
+                              </Link>
+                            ) : (
+                              <span className="text-muted-foreground">{planName(e.planId)}</span>
+                            )}
+                          </div>
+                        )}
                       </Td>
-                      <Td>{money(e.amount)}</Td>
+                      <Td className="text-right font-medium">{money(e.amount)}</Td>
                       <Td>
                         <div className="flex flex-wrap items-center gap-2">
                           {can('expenses', 'edit') && (
@@ -194,14 +274,14 @@ export function ExpensesPage() {
             </Field>
           </FormRow>
           {f.clientId && (
-            <Field label="Plan (optional)">
+            <Field label="Plan (optional, shows on the plan's invoice)">
               <Select value={f.planId ?? ''} onChange={(e) => setF({ ...f, planId: e.target.value || undefined })}>
                 <option value="">None</option>
                 {plans
                   .filter((p) => p.clientId === f.clientId)
                   .map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.type} · {p.startDate}
+                      {planName(p.id)}
                     </option>
                   ))}
               </Select>

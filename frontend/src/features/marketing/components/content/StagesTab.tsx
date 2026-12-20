@@ -1,18 +1,18 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { CalendarClock, Check, CheckCircle2, Lock, Pause, UserCheck } from 'lucide-react';
 import { Content, MarketingPlan, Stage } from '@/features/marketing/types';
 import { GRACE_MS, stageDelay } from '@/features/marketing/lib/delay';
 import type { Client, Member, Role } from '@/shared/types/index';
 import { StageAssignModal } from './StageAssignModal';
-import { StageStatusModal } from './StageStatusModal';
+import { NextStep, StepBar } from './StageFlow';
 import { StageActivity } from './StageActivity';
 import { StageWork } from './StageWork';
-import { STAGE_FLOW, STAGE_OWNER, contentTeamIds, isDone, isStarted, lockReason } from '@/features/marketing/lib/content';
+import { STAGE_OWNER, contentTeamIds, isDone, isStarted, lockReason, stepOf } from '@/features/marketing/lib/content';
 import { api } from '@/shared/api/index';
 import { durationText, fmtDT, fmtDate, fmtTime } from '@/shared/lib/dates';
 import { useToast } from '@/shared/hooks/toast';
-import { useAuth } from '@/shared/hooks/auth';
-import { Actions, Avatar, Badge, Button, Field, Input, Modal, Note, Select, Tag } from '@/shared/ui';
+import { Actions, Avatar, Badge, Button, Field, Input, Modal, Tag } from '@/shared/ui';
 import { cn } from '@/shared/lib/cn';
 
 type Props = {
@@ -29,11 +29,11 @@ type Props = {
 
 /** Production workflow: a row of stage cards to scan progress, and one stage opened below to work on. */
 export function StagesTab({ c, plan, client, members, roles, all, edit, onOpenTeam, onOpenPublishing }: Props) {
-  const { role } = useAuth();
   const [assigning, setAssigning] = useState(false);
-  const [changeTo, setChangeTo] = useState<string | null>(null);
+  const [sp] = useSearchParams();
   const firstOpen = c.stages.find((s) => !isDone(s)) ?? c.stages[c.stages.length - 1];
-  const [selKey, setSelKey] = useState(firstOpen.key);
+  // ?stage=edit opens that stage (used by the Tasks page).
+  const [selKey, setSelKey] = useState(c.stages.find((x) => x.key === sp.get('stage'))?.key ?? firstOpen.key);
   const [postponing, setPostponing] = useState(false);
   const [newAt, setNewAt] = useState('');
   const [reason, setReason] = useState('');
@@ -47,8 +47,6 @@ export function StagesTab({ c, plan, client, members, roles, all, edit, onOpenTe
     return { d, late: d > GRACE_MS && !isDone(st) };
   };
   const { d, late } = lateOf(s);
-  const lock = lockReason(c, s, plan);
-  const isAdmin = role?.level === 'admin';
   const assigned = s.assigneeIds.map((id) => members.find((m) => m.id === id)).filter((m): m is Member => !!m);
   const save = async (patch: Partial<Stage>, ok: string) => {
     try {
@@ -96,6 +94,11 @@ export function StagesTab({ c, plan, client, members, roles, all, edit, onOpenTe
               </div>
               <div className="mt-2.5 flex items-center gap-2">
                 <Tag s={st.status} />
+                {st.status !== 'Skipped' && !isDone(st) && (
+                  <span className="text-[11px] text-muted-foreground">
+                    step {stepOf(st).no}/{stepOf(st).total}
+                  </span>
+                )}
               </div>
               <div className="mt-2 text-xs text-muted-foreground">
                 {isDone(st) && st.actualAt ? (
@@ -121,11 +124,7 @@ export function StagesTab({ c, plan, client, members, roles, all, edit, onOpenTe
           );
         })}
       </div>
-      {c.generalPost && (
-        <p className="mt-2 text-xs text-muted-foreground">
-          General Post: no shoot needed, so the shoot schedule and shoot stages are skipped.
-        </p>
-      )}
+      {c.generalPost && <p className="mt-2 text-xs text-muted-foreground">General Post: no shoot needed, so the Shoot stage is skipped.</p>}
 
       <div className="mt-4 grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
         <div className="rounded-xl border border-border bg-muted/40 p-4 xl:col-start-1">
@@ -153,12 +152,8 @@ export function StagesTab({ c, plan, client, members, roles, all, edit, onOpenTe
             )}
           </div>
 
-          {lock && !isDone(s) && (
-            <Note tone={isAdmin ? 'warning' : 'danger'} className="mt-3 flex items-center gap-2 text-xs">
-              <Lock className="size-3.5 shrink-0" />
-              Locked: {lock}.{isAdmin ? ' As Admin you can still change the status with a reason.' : ''}
-            </Note>
-          )}
+          <StepBar s={s} />
+          <NextStep key={s.key + s.status} c={c} s={s} plan={plan} edit={edit} members={members} />
 
           <div className="mt-4 grid gap-5 lg:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">
             <div>
@@ -190,18 +185,6 @@ export function StagesTab({ c, plan, client, members, roles, all, edit, onOpenTe
                 </div>
               </div>
 
-              <div className="mt-4">
-                <Field label="Status">
-                  <Select disabled={!edit || (!!lock && !isAdmin)} value={s.status} onChange={(e) => setChangeTo(e.target.value)}>
-                    {STAGE_FLOW[s.key].map((x) => (
-                      <option key={x}>{x}</option>
-                    ))}
-                  </Select>
-                </Field>
-                <p className="mt-1.5 text-xs text-muted-foreground">
-                  The date & time of each status change is recorded automatically and shown in Activity.
-                </p>
-              </div>
               {late && (
                 <Field label="Reason for the delay (required)">
                   <Input
@@ -278,7 +261,6 @@ export function StagesTab({ c, plan, client, members, roles, all, edit, onOpenTe
           }}
         />
       )}
-      {changeTo && <StageStatusModal c={c} stage={s} plan={plan} to={changeTo} onClose={() => setChangeTo(null)} />}
       {postponing && (
         <Modal title="Postpone shoot" sub={c.name} onClose={() => setPostponing(false)}>
           <Field label="New shoot date & time">

@@ -5,6 +5,8 @@ export const toISO = (d: Date) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${
 export const toDay = (d: Date) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
 
 export const today = () => toDay(new Date());
+/** Current local time with seconds and milliseconds, for records (keeps changes made in the same minute in order). */
+export const stamp = (d = new Date()) => `${toISO(d)}:${p2(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}`;
 
 export const dayOf = (s: string) => s.slice(0, 10);
 

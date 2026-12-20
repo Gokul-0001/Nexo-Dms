@@ -1,10 +1,9 @@
 import { ActivityEntry, Client, Expense, Invoice, Member, Payment, Role, Settings } from '@/shared/types/index';
 import {
   Ads,
-  ClientResponse,
   Content,
   EditWork,
-  Installment,
+  PaymentEntry,
   Lead,
   MarketingPlan,
   PlanStatus,
@@ -31,6 +30,8 @@ export type StagePatch = Partial<Omit<Stage, 'script' | 'plan' | 'capture' | 'wo
   work?: Partial<EditWork>;
 };
 
+export type NewPayment = Pick<PaymentEntry, 'kind' | 'amount' | 'method' | 'reference' | 'proof' | 'proofName' | 'note'>;
+
 export type NewContent = Omit<Content, 'id' | 'createdAt'> & { id?: string };
 
 export interface Api {
@@ -50,34 +51,45 @@ export interface Api {
   listPlans(): Promise<MarketingPlan[]>;
   savePlan(p: Partial<MarketingPlan> & { clientId: string }): Promise<MarketingPlan>;
   setPlanStatus(id: string, status: PlanStatus): Promise<void>;
-  /** Mark the advance or balance payment Received/Pending. Received time and person are set by the server. The advance makes the client Active. */
-  setInstallment(planId: string, which: 'advance' | 'balance', patch: Partial<Installment>): Promise<MarketingPlan>;
+  /**
+   * Record a payment received, with its screenshot. The time and person are set by the server.
+   * Advance: one payment of what the client actually paid; it unlocks the work and makes the client Active.
+   * Remaining: any amount up to what is still due. Ads: the client's ads money, any amount.
+   */
+  recordPlanPayment(planId: string, p: NewPayment): Promise<MarketingPlan>;
+  /** Admin only: remove a payment recorded by mistake. A reason is required and logged. */
+  removePlanPayment(planId: string, paymentId: string, reason: string): Promise<MarketingPlan>;
+  /** When the remaining service fee is due. */
+  setBalanceDueDate(planId: string, date: string): Promise<MarketingPlan>;
   deletePlan(id: string): Promise<void>;
 
   // ---- marketing content ----
   listContent(filter?: ContentFilter): Promise<Content[]>;
   saveContent(c: NewContent): Promise<Content>;
   deleteContent(id: string): Promise<void>;
+  /**
+   * Save stage details (deadline, owners, notes, script/shoot/edit work). The status never changes here:
+   * use `stageAction`. Pass `event` to record a postpone or reschedule with its reason.
+   */
   updateStage(
     contentId: string,
     key: StageKey,
     patch: StagePatch,
-    /**
-     * A status change is always recorded at the server's current time. The server checks the stage lock and the
-     * status rules (approvals, required links). Pass `event` for the reason; `override` lets an Admin move a locked stage.
-     */
-    event?: { type: StageEvent['type']; to?: string; reason: string; override?: boolean },
+    event?: { type: Exclude<StageEvent['type'], 'Status'>; to?: string; reason: string },
   ): Promise<Content>;
+  /**
+   * Move a stage to its next (or previous) step by pressing one of its buttons (STAGE_ACTIONS). The server checks the
+   * step is still current, the lock, the role and the required details, then records who and when. Send-backs need a
+   * reason; `override` lets an Admin start a locked stage (with a reason).
+   */
+  stageAction(contentId: string, key: StageKey, actionId: string, input?: { reason?: string; override?: boolean }): Promise<Content>;
   /** Editing/design: add an edited file link as a new version (versions are never overwritten). */
   addEditVersion(contentId: string, key: StageKey, v: { link: string; notes: string }): Promise<Content>;
-  /** Editing/design: log a team correction round. */
-  addCorrection(contentId: string, key: StageKey, notes: string): Promise<Content>;
-  /** Editing/design: record the client's response to the final file. */
-  setClientResponse(contentId: string, key: StageKey, response: ClientResponse, note: string): Promise<Content>;
-  /** Editing/design: share the approved file with the Social Media Manager. */
-  shareWithSmm(contentId: string, key: StageKey): Promise<Content>;
   updatePublish(contentId: string, patch: Partial<Publish>, change?: { to: string; reason: string }): Promise<Content>;
+  /** The current run's amount can't be more than the plan's ads money left (paid − given to other campaigns). */
   saveAds(contentId: string, ads: Ads): Promise<Content>;
+  /** Run a stopped ad again: the current run and its results are kept in `runs`, and a new run starts with this amount and dates. */
+  rerunAds(contentId: string, run: { amount: number; startAt: string; endAt: string; reason: string }): Promise<Content>;
   saveLead(contentId: string, lead: Partial<Lead> & { name: string }): Promise<Content>;
   deleteLead(contentId: string, leadId: string): Promise<Content>;
 
@@ -89,9 +101,15 @@ export interface Api {
   deleteRole(id: string): Promise<void>;
 
   // ---- finance ----
+  /** Every invoice. Each plan has its own invoice, kept in step with the plan (lines, due date, payments). */
   listInvoices(): Promise<Invoice[]>;
+  /** Create or edit an extra invoice (one-off work). Plan invoices can only change their note. */
   saveInvoice(i: Partial<Invoice> & { clientId: string; amount: number }): Promise<Invoice>;
-  addPayment(invoiceId: string, p: Omit<Payment, 'id'>): Promise<Invoice>;
+  /** Record a payment on an extra invoice; the screenshot is required. Plan invoices take payments on the plan (recordPlanPayment). */
+  addPayment(invoiceId: string, p: Omit<Payment, 'id' | 'by'>): Promise<Invoice>;
+  /** Admin only: remove a payment on an extra invoice recorded by mistake, with the reason. */
+  removePayment(invoiceId: string, paymentId: string, reason: string): Promise<Invoice>;
+  /** Extra invoices only; a plan invoice goes away with its plan. */
   deleteInvoice(id: string): Promise<void>;
   listExpenses(): Promise<Expense[]>;
   saveExpense(e: Partial<Expense> & { amount: number }): Promise<Expense>;

@@ -1,6 +1,7 @@
 import { Field, FormRow, Input, Textarea } from '@/shared/ui';
 import { suggestShortCode, type ClientDraft } from '../lib/clientForm';
 import { ServicePicker } from './ServicePicker';
+import { SocialsEditor } from './Socials';
 
 const Section = ({ title, children }: { title: string; children?: React.ReactNode }) => (
   <div className="mt-5 mb-1 border-b border-border pb-1.5 text-xs font-semibold tracking-wider text-muted-foreground uppercase">
@@ -62,6 +63,13 @@ export function ClientFields({ v, set, code }: { v: ClientDraft; set: (v: Client
       <div className="mt-2.5">
         <ServicePicker value={v.services} onChange={(services) => set({ ...v, services })} />
       </div>
+
+      {v.services.includes('marketing') && (
+        <>
+          <Section title="Social media handles" />
+          <SocialsEditor value={v.socials ?? []} onChange={(socials) => set({ ...v, socials })} />
+        </>
+      )}
 
       {text('address', 'Address')}
       <Field label="Notes">

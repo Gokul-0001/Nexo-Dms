@@ -73,15 +73,7 @@ export function PlanForm({ onClose, edit, clientId }: { onClose: () => void; edi
       startDate: start,
       endDate: end,
       status,
-      ...(edit
-        ? {}
-        : {
-            balance: {
-              amount: f.totalCost - Math.round(f.totalCost / 2),
-              dueDate: balanceDue || addDays(start, 15),
-              status: 'Pending' as const,
-            },
-          }),
+      ...(edit ? {} : { balanceDueDate: balanceDue || addDays(start, 15) }),
     });
     toast(edit ? 'Plan updated' : 'Plan created. Work starts once the advance payment is received.');
     onClose();
@@ -141,20 +133,21 @@ export function PlanForm({ onClose, edit, clientId }: { onClose: () => void; edi
       )}
       {!edit && (
         <>
-          <FormSection title="Payments (50 / 50)" />
+          <FormSection title="Payments" />
           <FormRow>
             <div>
-              <div className="text-xs font-semibold text-muted-foreground">Advance 50% · due on start</div>
+              <div className="text-xs font-semibold text-muted-foreground">Advance to ask for (50%)</div>
               <div className="mt-1.5 flex h-10 items-center rounded-[10px] border border-dashed border-border px-3 font-semibold">
                 {money(Math.round(f.totalCost / 2))}
               </div>
             </div>
-            <Field label={`Second 50% (${money(f.totalCost - Math.round(f.totalCost / 2))}) due on`}>
+            <Field label="Remaining service fee due on">
               <Input type="date" value={balanceDue || (start ? addDays(start, 15) : '')} onChange={(e) => setBalanceDue(e.target.value)} />
             </Field>
           </FormRow>
           <p className="mt-1.5 text-xs text-muted-foreground">
-            The calendar and all work stay locked until the advance is marked Received. The client then becomes Active.
+            Record what the client actually pays, with the screenshot, on the plan page after creating it. The calendar and all work stay
+            locked until the advance is recorded; the client then becomes Active.
           </p>
         </>
       )}

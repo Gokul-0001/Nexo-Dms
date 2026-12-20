@@ -1,3 +1,4 @@
+import { postingStatus } from '@/features/marketing/lib/content';
 import { useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Pencil, Trash2 } from 'lucide-react';
@@ -8,6 +9,7 @@ import { useToast } from '@/shared/hooks/toast';
 import { fmtTime } from '@/shared/lib/dates';
 import { Avatar, Badge, Button, Card, DetailGrid, Empty, Switch, Tabs, Tag, useConfirm } from '@/shared/ui';
 import { AdsTab } from '../components/content/AdsTab';
+import { AdsSetupModal } from '../components/content/AdsMoney';
 import { PublishTab } from '../components/content/PublishTab';
 import { StagesTab } from '../components/content/StagesTab';
 import { TeamTab } from '../components/content/TeamTab';
@@ -29,6 +31,7 @@ export function ContentDetail() {
   const ui = useContentUI();
   const [sp] = useSearchParams();
   const [teamOpen, setTeamOpen] = useState(false);
+  const [adsSetup, setAdsSetup] = useState(false);
   const [tab, setTab] = useState<TabKey>((sp.get('tab') as TabKey) || 'stages');
   const c = contents.find((x) => x.id === id);
 
@@ -48,10 +51,15 @@ export function ContentDetail() {
   const edit = can('content', 'edit');
   const stage = currentStage(c);
   const pub = new Date(c.publish.scheduledAt);
+  // Turning ads on asks for the amount (within the ads money paid); turning off is immediate.
   const toggleAds = async (on: boolean) => {
-    await api.saveContent({ ...c, ads: { ...c.ads, enabled: on, startAt: c.ads.startAt || c.publish.scheduledAt } });
-    toast(on ? 'Meta Ads turned on' : 'Meta Ads turned off');
-    if (on) setTab('ads');
+    if (on) return setAdsSetup(true);
+    try {
+      await api.saveContent({ ...c, ads: { ...c.ads, enabled: false } });
+      toast('Meta Ads turned off');
+    } catch (e) {
+      toast((e as Error).message, true);
+    }
   };
 
   return (
@@ -75,11 +83,11 @@ export function ContentDetail() {
                 <h1 className="text-2xl font-bold">{c.name}</h1>
                 <Tag s="Planned">{FORMAT_LABEL[c.format]}</Tag>
                 {c.generalPost && <Badge tone="muted">General Post</Badge>}
-                <Tag s={c.publish.status} />
+                <Tag s={postingStatus(c)} />
                 {isDelayed(c) && c.publish.status !== 'Posted' && <Badge tone="danger">Delayed</Badge>}
               </div>
               <div className="mt-1 text-muted-foreground">
-                <b className="text-foreground">{c.code}</b> · {c.pillar} · {c.contentType} · {client?.businessName}
+                <b className="text-foreground">{c.code}</b> · {c.contentType} · {client?.businessName}
               </div>
             </div>
           </div>
@@ -172,18 +180,10 @@ export function ContentDetail() {
           />
         )}
         {tab === 'publishing' && <PublishTab c={c} plan={plan} edit={edit} />}
-        {tab === 'ads' && (
-          <AdsTab
-            c={c}
-            edit={edit}
-            planAds={plan?.adsAmount ?? 0}
-            planUsed={contents
-              .filter((x) => x.planId === c.planId && x.id !== c.id && x.ads.enabled)
-              .reduce((s, x) => s + (x.ads.results?.spend ?? 0), 0)}
-          />
-        )}
+        {tab === 'ads' && <AdsTab c={c} edit={edit} plan={plan} contents={contents} />}
         {tab === 'team' && <TeamTab c={c} members={members} roles={roles} edit={edit} onManage={() => setTeamOpen(true)} />}
       </Card>
+      {adsSetup && <AdsSetupModal c={c} plan={plan} contents={contents} onClose={() => setAdsSetup(false)} onDone={() => setTab('ads')} />}
       {teamOpen && <TeamManageModal c={c} members={members} roles={roles} onClose={() => setTeamOpen(false)} />}
       {ui.node}
       {confirm.node}

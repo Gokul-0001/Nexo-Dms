@@ -1,8 +1,11 @@
+import { postingStatus } from '@/features/marketing/lib/content';
 import { Link, useNavigate } from 'react-router-dom';
 import { clientMarketingActive, planStatus } from '@/features/marketing/lib/plans';
 import type { Content, MarketingPlan } from '@/features/marketing/types';
 import { fmtDT, fmtDate } from '@/shared/lib/dates';
 import { money } from '@/shared/lib/format';
+import type { SocialAccount } from '@/shared/types';
+import { SocialsList } from './Socials';
 import { Button, Card, Empty, Note, Table, Tag, Td, Th, Tr, buttonVariants } from '@/shared/ui';
 
 /** "Digital Marketing" tab on the client page (view only; plans and content are managed under Marketing). */
@@ -11,12 +14,16 @@ export function ClientMarketing({
   plans,
   contents,
   canCreatePlan,
+  socials,
+  canSeePasswords,
   onNewPlan,
 }: {
   clientId: string;
   plans: MarketingPlan[];
   contents: Content[];
   canCreatePlan: boolean;
+  socials: SocialAccount[];
+  canSeePasswords: boolean;
   onNewPlan: () => void;
 }) {
   const nav = useNavigate();
@@ -39,6 +46,8 @@ export function ClientMarketing({
         </div>
         {!active && <Note>No running marketing plan. Creating a new plan makes the client Active again. Past plans stay below.</Note>}
       </Card>
+
+      <SocialsList socials={socials} canSeePasswords={canSeePasswords} />
 
       <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-5">
         <Card className="mb-0 xl:col-span-3">
@@ -95,7 +104,7 @@ export function ClientMarketing({
                     </Td>
                     <Td className="text-xs whitespace-nowrap text-muted-foreground">{fmtDT(c.publish.scheduledAt)}</Td>
                     <Td>
-                      <Tag s={c.publish.status} />
+                      <Tag s={postingStatus(c)} />
                     </Td>
                   </Tr>
                 ))}

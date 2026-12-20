@@ -11,6 +11,7 @@ export type ClientDraft = Pick<
   | 'teamContactName'
   | 'teamContactPhone'
   | 'services'
+  | 'socials'
   | 'active'
   | 'address'
   | 'gst'
@@ -26,6 +27,7 @@ export const blankClient: ClientDraft = {
   teamContactName: '',
   teamContactPhone: '',
   services: ['marketing'],
+  socials: [],
   active: true,
   address: '',
   gst: '',
@@ -41,6 +43,7 @@ export const toDraft = (c: Client): ClientDraft => ({
   teamContactName: c.teamContactName ?? '',
   teamContactPhone: c.teamContactPhone ?? '',
   services: c.services,
+  socials: c.socials ?? [],
   active: c.active,
   address: c.address,
   gst: c.gst,
@@ -64,5 +67,7 @@ export function validateClient(v: ClientDraft, others: Client[], selfId?: string
   if (!v.phone.trim()) return 'Client contact number is required';
   if (v.email.trim() && !/^\S+@\S+\.\S+$/.test(v.email.trim())) return 'Enter a valid email address';
   if (v.services.length === 0) return 'Choose at least one service';
+  if (v.services.includes('marketing') && (v.socials ?? []).some((s) => !s.handle.trim()))
+    return 'Enter the username / handle for every social media account, or remove the empty row';
   return '';
 }

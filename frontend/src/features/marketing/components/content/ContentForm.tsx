@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Ads, Content, ContentType, Format } from '@/features/marketing/types';
+import { money } from '@/shared/lib/format';
+import { adsBalance } from '@/features/marketing/lib/payments';
+import { AdsMoneyBox } from './AdsMoney';
 import {
   CONTENT_TYPES,
-  DEFAULT_PILLARS,
   FORMAT_LABEL,
   STAGE_NAMES,
   advanceReceived,
@@ -19,7 +21,7 @@ import { useAuth } from '@/shared/hooks/auth';
 import { useToast } from '@/shared/hooks/toast';
 import { Actions, Button, Field, FormRow, Input, Modal, Note, Select, Switch, FormSection, Textarea } from '@/shared/ui';
 
-/** Add or edit one calendar item: topic, pillar, format, General Post, publish date and the Ad requirement. */
+/** Add or edit one calendar item: topic, format, category, General Post, publish date and the Ad requirement. */
 export function ContentForm({
   onClose,
   edit,
@@ -38,7 +40,7 @@ export function ContentForm({
   const [name, setName] = useState(edit?.name ?? '');
   const [format, setFormat] = useState<Format>(edit?.format ?? 'reel');
   const [contentType, setContentType] = useState<ContentType>(edit?.contentType ?? 'General');
-  const [pillar, setPillar] = useState(edit?.pillar ?? '');
+  const pillar = edit?.pillar ?? ''; // pillar is no longer asked; the category covers it
   const [generalPost, setGeneralPost] = useState(edit?.generalPost ?? defaultGeneralPost(edit?.format ?? 'reel'));
   const [notes, setNotes] = useState(edit?.notes ?? '');
   const [managerId, setManagerId] = useState(edit?.managerId ?? '');
@@ -52,12 +54,11 @@ export function ContentForm({
 
   const planOpts = activePlans.filter((p) => !clientId || p.clientId === clientId);
   const plan = plans.find((p) => p.id === planId);
-  const client = clients.find((c) => c.id === (plan?.clientId ?? clientId));
-  const pillars = client?.pillars?.length ? client.pillars : DEFAULT_PILLARS;
   const leadIds = roles.filter((r) => r.level !== 'team').map((r) => r.id);
   const managers = members.filter((m) => m.active && leadIds.includes(m.roleId));
   const locked = !!plan && !advanceReceived(plan);
   const isAdmin = role?.level === 'admin';
+  const adsLeft = adsBalance(plan, contents, edit?.id).left;
   const quota = plan ? planQuota(plan, contents) : null;
   const counter = quota ? { reel: quota.reels, poster: quota.posts, story: quota.stories }[format] : null;
 
@@ -71,13 +72,14 @@ export function ContentForm({
   const submit = async () => {
     if (!name.trim()) return setErr('Enter the topic');
     if (!plan) return setErr('Choose a client and plan');
-    if (!pillar) return setErr('Choose the content pillar');
     if (!at) return setErr('Choose the publish date and time');
     if (locked && !edit && !isAdmin) return setErr('The calendar opens once the advance payment is received.');
     if (adsOn && (!amount || !adsStart || !adsEnd)) return setErr('Fill ads amount, start and end');
+    if (adsOn && amount > (edit?.ads.enabled ? edit.ads.amount : 0) && amount > adsLeft)
+      return setErr(`Only ${money(Math.max(0, adsLeft))} of ads money is available for this plan.`);
     if (adsOn && adsEnd < adsStart) return setErr('Ads end must be after start');
     const ads: Ads = {
-      ...(edit?.ads ?? { status: 'Not done', leads: [] }),
+      ...(edit?.ads ?? { status: 'Not started', leads: [] }),
       enabled: adsOn,
       amount: adsOn ? amount : 0,
       startAt: adsOn ? adsStart : '',
@@ -121,7 +123,7 @@ export function ContentForm({
   return (
     <Modal
       title={edit ? 'Edit content' : 'Add content'}
-      sub={edit ? edit.code : 'One calendar item: topic, pillar, format and publish date. You assign the team on the content page.'}
+      sub={edit ? edit.code : 'One calendar item: topic, format, category and publish date. You assign the team on the content page.'}
       onClose={onClose}
       wide
     >
@@ -185,14 +187,6 @@ export function ContentForm({
             ))}
           </Select>
         </Field>
-        <Field label="Content pillar">
-          <Select value={pillar} onChange={(e) => setPillar(e.target.value)}>
-            <option value="">Choose…</option>
-            {pillars.map((p) => (
-              <option key={p}>{p}</option>
-            ))}
-          </Select>
-        </Field>
         <Field label="Content category">
           <Select value={contentType} onChange={(e) => setContentType(e.target.value as ContentType)}>
             {CONTENT_TYPES.map((t) => (
@@ -210,7 +204,7 @@ export function ContentForm({
         <div>
           <b>General Post</b>
           <div className="text-xs text-muted-foreground">
-            ON for festival or general posts with no shoot. The shoot schedule and shoot stages are skipped.
+            ON for general posts with no shoot. The shoot schedule and shoot stages are skipped.
           </div>
         </div>
         <Switch on={generalPost} onChange={setGeneralPost} />
@@ -270,8 +264,15 @@ export function ContentForm({
       </div>
       {adsOn && (
         <>
+          <AdsMoneyBox plan={plan} contents={contents} contentId={edit?.id} amount={amount} className="mt-3" />
           <Field label="Ads amount (₹)">
-            <Input type="number" value={amount || ''} onChange={(e) => setAmount(Number(e.target.value))} />
+            <Input
+              type="number"
+              min={1}
+              className={amount > adsLeft && amount > (edit?.ads.enabled ? edit.ads.amount : 0) ? 'border-danger' : ''}
+              value={amount || ''}
+              onChange={(e) => setAmount(Number(e.target.value))}
+            />
           </Field>
           <FormRow>
             <Field label="Starts">

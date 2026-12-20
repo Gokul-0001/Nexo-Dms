@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { lockReason, stageKeysFor, statusBlocker } from './content';
+import { STAGE_ACTIONS, STAGE_FLOW, actionBlocker, actionsFor, findAction, lockReason, needsFor, roundsOf, stageKeysFor } from './content';
 import { formatCounter } from './plans';
-import type { Content, MarketingPlan, Stage, StageKey } from '../types';
+import type { Content, MarketingPlan, Stage, StageEvent, StageKey } from '../types';
 
 const stage = (key: StageKey, status: string, over: Partial<Stage> = {}): Stage => ({
   key,
@@ -20,45 +20,99 @@ const content = (stages: Stage[], publish: Partial<Content['publish']> = {}) =>
     stages,
     publish: { scheduledAt: '', reminder: '', status: 'Not prepared', changes: [], ...publish },
   }) as unknown as Content;
-const plan = (advance: 'Pending' | 'Received') => ({ advance: { status: advance } }) as unknown as MarketingPlan;
+const plan = (advance: 'Pending' | 'Received') =>
+  ({ payments: advance === 'Received' ? [{ id: 'x', kind: 'advance', amount: 5000 }] : [] }) as unknown as MarketingPlan;
 
 describe('stageKeysFor', () => {
-  it('a reel goes through the shoot stages', () => {
-    expect(stageKeysFor('reel', false)).toEqual(['script', 'schedule', 'shoot', 'edit', 'publish']);
+  it('a reel goes through one Shoot stage', () => {
+    expect(stageKeysFor('reel', false)).toEqual(['script', 'shoot', 'edit', 'publish']);
   });
   it('a General Post skips the shoot; a poster is designed', () => {
     expect(stageKeysFor('poster', true)).toEqual(['script', 'design', 'publish']);
   });
 });
 
+describe('STAGE_FLOW', () => {
+  it('every stage starts at Not started and ends at Completed', () => {
+    for (const flow of Object.values(STAGE_FLOW)) {
+      expect(flow[0]).toBe('Not started');
+      expect(flow.at(-1)).toBe('Completed');
+    }
+  });
+  it('every button moves between steps of its own stage', () => {
+    for (const [key, list] of Object.entries(STAGE_ACTIONS)) {
+      const flow = STAGE_FLOW[key as StageKey];
+      for (const a of list) {
+        expect(flow).toContain(a.from);
+        expect(flow).toContain(a.to);
+      }
+    }
+  });
+});
+
 describe('lockReason', () => {
-  const c = content([stage('script', 'Prepared'), stage('schedule', 'Deciding'), stage('shoot', 'Not started')]);
+  const c = content([stage('script', 'Client review'), stage('shoot', 'Not started')]);
   it('everything waits for the advance payment', () => {
     expect(lockReason(c, c.stages[0], plan('Pending'))).toMatch(/advance/);
     expect(lockReason(c, c.stages[0], plan('Received'))).toBeNull();
   });
-  it('the shoot is scheduled only after the script is approved', () => {
-    expect(lockReason(c, c.stages[1], plan('Received'))).toMatch(/Approved/);
-    const ok = content([stage('script', 'Approved'), stage('schedule', 'Deciding')]);
+  it('the shoot waits for the script to be Completed', () => {
+    expect(lockReason(c, c.stages[1], plan('Received'))).toMatch(/script to be Completed/i);
+    const ok = content([stage('script', 'Completed'), stage('shoot', 'Not started')]);
     expect(lockReason(ok, ok.stages[1], plan('Received'))).toBeNull();
   });
 });
 
-describe('statusBlocker', () => {
-  it('only the Team Lead or Admin approves a script', () => {
-    const s = stage('script', 'Prepared', { script: { text: '', docLink: 'https://docs.google.com/d/x', refLinks: '' } });
-    const c = content([s]);
-    expect(statusBlocker(c, s, 'Approved', 'team')).toMatch(/Team Lead/);
-    expect(statusBlocker(c, s, 'Approved', 'lead')).toBeNull();
+describe('actions', () => {
+  const act = (key: StageKey, id: string) => findAction(key, id)!;
+  it('only the buttons of the current step are shown', () => {
+    expect(actionsFor(stage('script', 'Team review'), 'lead').map((a) => a.id)).toEqual(['teamOk', 'teamBack']);
+    expect(actionsFor(stage('publish', 'Preparing'), 'team').map((a) => a.id)).toEqual(['schedule', 'postNow']);
   });
-  it('footage needs the Drive link before Uploaded', () => {
-    const s = stage('shoot', 'Shoot completed');
-    expect(statusBlocker(content([s]), s, 'Uploaded', 'admin')).toMatch(/Drive/);
+  it('only Admin can reopen a finished stage', () => {
+    expect(actionsFor(stage('edit', 'Completed'), 'lead')).toEqual([]);
+    expect(actionsFor(stage('edit', 'Completed'), 'admin').map((a) => a.to)).toEqual(['Client review']);
   });
-  it('Posted needs the live link', () => {
+  it('only the Team Lead or Admin approves in team review', () => {
+    const s = stage('script', 'Team review');
+    expect(actionBlocker(content([s]), s, act('script', 'teamOk'), 'team')).toMatch(/Team Lead/);
+    expect(actionBlocker(content([s]), s, act('script', 'teamOk'), 'lead')).toBeNull();
+  });
+  it('the script needs its document link before review', () => {
+    const s = stage('script', 'Writing');
+    expect(actionBlocker(content([s]), s, act('script', 'submit'), 'admin')).toMatch(/script document link/);
+    const ok = stage('script', 'Writing', { script: { text: '', docLink: 'https://docs.google.com/d/x', refLinks: '' } });
+    expect(actionBlocker(content([ok]), ok, act('script', 'submit'), 'team')).toBeNull();
+  });
+  it('the shoot plan must be complete before it is confirmed', () => {
+    const s = stage('shoot', 'Planning', {
+      plan: {
+        location: 'Studio',
+        personName: 'Karan',
+        personAvailable: true,
+        clientAvailable: true,
+        equipmentAvailable: false,
+        equipmentNote: '',
+      } as Stage['plan'],
+    });
+    expect(
+      needsFor(content([s]), s, act('shoot', 'ready'))
+        .filter((n) => !n.ok)
+        .map((n) => n.label),
+    ).toEqual(['Equipment available, or the reason why not']);
+  });
+  it('Mark posted needs the live link', () => {
     const s = stage('publish', 'Scheduled');
-    expect(statusBlocker(content([s]), s, 'Posted', 'admin')).toMatch(/live/);
-    expect(statusBlocker(content([s], { liveLink: 'https://instagram.com/p/x' }), s, 'Posted', 'admin')).toBeNull();
+    const c = content([s], { platforms: ['Instagram'] });
+    expect(actionBlocker(c, s, act('publish', 'post'), 'admin')).toMatch(/live post link/);
+    expect(
+      actionBlocker(content([s], { platforms: ['Instagram'], liveLink: 'https://instagram.com/p/x' }), s, act('publish', 'post'), 'admin'),
+    ).toBeNull();
+  });
+  it('send-backs are counted as rounds', () => {
+    const ev = (back: StageEvent['back']) => ({ at: '', from: '', type: 'Status' as const, reason: 'x', back });
+    const s = stage('edit', 'Editing', { history: [ev('team'), ev('client'), ev('team')] });
+    expect(roundsOf(s)).toMatchObject({ team: 2, client: 1 });
   });
 });
 
@@ -67,7 +121,7 @@ describe('formatCounter', () => {
     const items = [
       content([stage('script', 'Completed'), stage('edit', 'Completed')], { status: 'Scheduled' }),
       content([stage('script', 'Completed'), stage('edit', 'Completed')], { status: 'Posted' }),
-      content([stage('script', 'Planning')]),
+      content([stage('script', 'Writing')]),
     ];
     const k = formatCounter(items, 6);
     expect(k).toMatchObject({ total: 6, planned: 3, approved: 1, scheduled: 1, done: 1 });

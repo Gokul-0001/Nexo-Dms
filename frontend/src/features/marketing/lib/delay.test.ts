@@ -11,7 +11,7 @@ const iso = (offsetHours: number) => {
 };
 const stage = (over: Partial<Stage>): Stage => ({
   key: 'shoot',
-  name: 'Shoot & upload',
+  name: 'Shoot',
   status: 'Not started',
   assigneeIds: [],
   plannedAt: iso(0),
@@ -27,8 +27,8 @@ describe('stageDelay', () => {
     expect(stageDelay(stage({ plannedAt: iso(-5) }), NOW)).toBe(5 * H);
   });
   it('finished stage: completed minus deadline (negative = early)', () => {
-    expect(stageDelay(stage({ status: 'Checked', plannedAt: iso(-10), actualAt: iso(-7) }), NOW)).toBe(3 * H);
-    expect(stageDelay(stage({ status: 'Checked', plannedAt: iso(-10), actualAt: iso(-12) }), NOW)).toBe(-2 * H);
+    expect(stageDelay(stage({ status: 'Completed', plannedAt: iso(-10), actualAt: iso(-7) }), NOW)).toBe(3 * H);
+    expect(stageDelay(stage({ status: 'Completed', plannedAt: iso(-10), actualAt: iso(-12) }), NOW)).toBe(-2 * H);
   });
   it('skipped stage never counts as delay', () => {
     expect(stageDelay(stage({ status: 'Skipped', plannedAt: iso(-100) }), NOW)).toBe(0);
@@ -43,11 +43,11 @@ describe('isStageLate', () => {
   it('flags delays over 30 minutes', () => {
     expect(isStageLate(stage({ plannedAt: iso(-1) }), NOW)).toBe(true);
   });
-  it('a stage in a middle status is still open (Uploaded is not Checked)', () => {
-    expect(isStageLate(stage({ status: 'Uploaded', plannedAt: iso(-9) }), NOW)).toBe(true);
+  it('a stage in a middle step is still open (Files uploaded is not Completed)', () => {
+    expect(isStageLate(stage({ status: 'Files uploaded', plannedAt: iso(-9) }), NOW)).toBe(true);
   });
   it('finished and skipped stages are never late', () => {
-    expect(isStageLate(stage({ status: 'Checked', plannedAt: iso(-9) }), NOW)).toBe(false);
+    expect(isStageLate(stage({ status: 'Completed', plannedAt: iso(-9) }), NOW)).toBe(false);
     expect(isStageLate(stage({ status: 'Skipped', plannedAt: iso(-9) }), NOW)).toBe(false);
   });
 });
@@ -69,13 +69,13 @@ describe('currentStage', () => {
   it('is the first stage that is not finished', () => {
     const c = content([
       stage({ key: 'script', status: 'Completed' }),
-      stage({ key: 'schedule', status: 'Approved' }),
-      stage({ key: 'edit', status: 'Edited' }),
+      stage({ key: 'shoot', status: 'Completed' }),
+      stage({ key: 'edit', status: 'Team review' }),
     ]);
     expect(currentStage(c).key).toBe('edit');
   });
   it('falls back to the last stage when everything is finished', () => {
-    const c = content([stage({ key: 'script', status: 'Completed' }), stage({ key: 'publish', status: 'Posted' })]);
+    const c = content([stage({ key: 'script', status: 'Completed' }), stage({ key: 'publish', status: 'Completed' })]);
     expect(currentStage(c).key).toBe('publish');
   });
 });

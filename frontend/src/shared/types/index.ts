@@ -90,7 +90,17 @@ export interface Client {
   /** Master Google Drive folder for this client's footage. */
   driveLink?: string;
   services: ServiceKey[];
+  /** The client's social media accounts we manage (shown when Digital Marketing is taken). */
+  socials?: SocialAccount[];
   createdAt: string;
+}
+
+/** One social media account of a client. The backend should store `password` encrypted and send it only to people allowed to see it. */
+export interface SocialAccount {
+  id: string;
+  platform: string;
+  handle: string;
+  password: string;
 }
 
 export interface Payment {
@@ -99,14 +109,38 @@ export interface Payment {
   amount: number;
   method: string;
   note: string;
+  /** UPI / bank reference number. */
+  reference?: string;
+  /** Screenshot of the payment (image data URL in the demo). Required for new payments. */
+  proof?: string;
+  proofName?: string;
+  /** Who recorded it (member id). */
+  by?: string;
+  /** Plan invoices: which part of the plan this paid (Advance / Remaining fee / Ads budget). */
+  label?: string;
 }
 
+/** One line on an invoice. */
+export interface InvoiceLine {
+  label: string;
+  amount: number;
+}
+
+/**
+ * Two kinds of invoice:
+ * - plan: one per marketing plan, made automatically. Its lines (service fee, ads budget), due date and payments
+ *   come from the plan, so a payment is recorded once on the plan and shows on the invoice too.
+ * - extra: made by hand for one-off work, with its own lines and payments.
+ */
 export interface Invoice {
   id: string;
   number: string;
+  kind?: 'plan' | 'extra';
   clientId: string;
   planId?: string;
+  /** Total of the lines. */
   amount: number;
+  lines?: InvoiceLine[];
   issueDate: string;
   dueDate: string;
   payments: Payment[];

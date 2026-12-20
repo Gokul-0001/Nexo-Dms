@@ -16,6 +16,7 @@ export function useCrumbs() {
       detail = p ? (clients.find((c) => c.id === p.clientId)?.businessName ?? 'Plan') : undefined;
     }
     if (section === 'marketing' && sub === 'content' && id) detail = contents.find((x) => x.id === id)?.name;
+    if (section === 'billing' && sub) detail = 'Invoice';
     return crumbsFor(pathname, detail);
   }, [pathname, clients, plans, contents]);
 }

@@ -1,5 +1,5 @@
-import { ArrowRight, Check } from 'lucide-react';
-import { isDone } from '@/features/marketing/lib/content';
+import { AlertTriangle, ArrowRight, Check } from 'lucide-react';
+import { isDone, postingStatus } from '@/features/marketing/lib/content';
 import { useNavigate } from 'react-router-dom';
 import { useAll } from '@/shared/hooks/useAll';
 import { fmtTime } from '@/shared/lib/dates';
@@ -38,7 +38,7 @@ export function ContentQuickView({ contentId, onClose }: { contentId: string; on
 
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <Tag s="Planned">{FORMAT_LABEL[c.format]}</Tag>
-        <Tag s={c.publish.status} />
+        <Tag s={postingStatus(c)} />
         {isDelayed(c) && c.publish.status !== 'Posted' && <Badge tone="danger">Delayed</Badge>}
         <Badge tone={c.ads.enabled ? 'primary' : 'muted'}>Meta Ads {c.ads.enabled ? `· ${money(c.ads.amount)}` : 'off'}</Badge>
       </div>
@@ -61,7 +61,7 @@ export function ContentQuickView({ contentId, onClose }: { contentId: string; on
             <div
               key={s.key}
               className={cn(
-                'flex-1 rounded-lg border px-2 py-1.5 text-center text-xs font-semibold',
+                'flex flex-1 flex-col items-center gap-1 rounded-lg border px-2 py-2 text-center text-xs leading-tight font-semibold',
                 isDone(s)
                   ? 'border-success/40 bg-success/10 text-success'
                   : late
@@ -72,7 +72,14 @@ export function ContentQuickView({ contentId, onClose }: { contentId: string; on
               )}
               title={s.status}
             >
-              {isDone(s) && <Check className="mr-1 inline size-3" />}
+              <span
+                className={cn(
+                  'grid size-5 place-items-center rounded-full',
+                  isDone(s) ? 'bg-success text-white' : late ? 'bg-danger/15' : 'border border-current opacity-50',
+                )}
+              >
+                {isDone(s) ? <Check className="size-3" strokeWidth={3} /> : late ? <AlertTriangle className="size-3" /> : null}
+              </span>
               {s.name}
             </div>
           );

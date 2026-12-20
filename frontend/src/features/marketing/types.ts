@@ -1,8 +1,9 @@
 /**
  * Marketing domain, following the Nexo Social Media SOP:
- * package → calendar item → script → shoot schedule → shoot & upload → editing/design → posting, with Meta Ads alongside.
+ * package → calendar item → script → shoot → editing/design → posting, with Meta Ads alongside.
+ * Every stage starts at Not started and ends at Completed (see STAGE_FLOW).
  */
-export type StageKey = 'script' | 'schedule' | 'shoot' | 'edit' | 'design' | 'publish';
+export type StageKey = 'script' | 'shoot' | 'edit' | 'design' | 'publish';
 
 export type PlanType = 'Basic' | 'Medium' | 'Advanced' | 'Custom';
 
@@ -23,18 +24,23 @@ export interface PlanTemplate {
   postingDays: Weekday[];
 }
 
-export type InstallmentStatus = 'Pending' | 'Received';
+/** What a recorded payment is for. Advance and remaining are parts of the service fee; ads is the client's ads money. */
+export type PaymentKind = 'advance' | 'balance' | 'ads';
 
-/** One of the two 50% payments of a package. */
-export interface Installment {
+/** One payment received from the client, with the screenshot as proof. */
+export interface PaymentEntry {
+  id: string;
+  kind: PaymentKind;
   amount: number;
-  dueDate: string;
-  status: InstallmentStatus;
-  /** Set by the system when marked Received. */
-  receivedAt?: string;
-  receivedBy?: string;
-  method?: string;
-  reference?: string;
+  /** Set by the system when recorded. */
+  at: string;
+  by: string;
+  method: string;
+  reference: string;
+  /** Screenshot of the payment (image data URL in the demo; a file URL once there is a backend). */
+  proof: string;
+  proofName: string;
+  note: string;
 }
 
 export interface MarketingPlan {
@@ -54,10 +60,10 @@ export interface MarketingPlan {
   startDate: string;
   endDate: string;
   status: PlanStatus;
-  /** 50% before work starts. Work stays locked until it is Received. */
-  advance: Installment;
-  /** Remaining 50%. Due date defaults to 15 days after start, editable per client. */
-  balance: Installment;
+  /** Every payment received for this package: the advance, remaining fee payments and ads money. */
+  payments: PaymentEntry[];
+  /** When the remaining service fee is due. Defaults to 15 days after start, editable. */
+  balanceDueDate: string;
   createdAt: string;
 }
 
@@ -67,7 +73,7 @@ export type Format = 'reel' | 'poster' | 'story';
 export type ContentType =
   'General' | 'Promotional' | 'Offer' | 'Educational' | 'Brand Awareness' | 'Showcase' | 'Advertisement' | 'Festival';
 
-/** Each stage has its own status list (see STAGE_FLOW). 'Skipped' is set by the system for General Posts. */
+/** Each stage has its own steps (see STAGE_FLOW). 'Skipped' is set by the system for General Posts. */
 export type StageStatus = string;
 
 /** One entry in a stage's activity: a status change, or a postpone/reschedule of its deadline. */
@@ -86,6 +92,10 @@ export interface StageEvent {
   by?: string;
   /** Admin moved a locked stage. */
   override?: boolean;
+  /** A send-back: team changes, client changes, not ready / reschedule, or footage to fix. Counted as rounds. */
+  back?: 'team' | 'client' | 'reschedule' | 'fix' | 'reopen';
+  /** The button that was pressed, e.g. "Send for team review". */
+  action?: string;
 }
 
 /** Stage 2: script. */
@@ -97,7 +107,7 @@ export interface ScriptWork {
   approvedAt?: string;
 }
 
-/** Stage 3: shoot schedule. */
+/** Shoot stage, Planning step: date, place, cameraman and the availability checks. */
 export interface ShootPlan {
   alternateAt: string;
   location: string;
@@ -105,8 +115,10 @@ export interface ShootPlan {
   personPhone: string;
   personAvailable: boolean;
   clientAvailable: boolean;
-  uniformNeeded: boolean;
-  cameraNeeded: boolean;
+  /** Camera, lights, mic and the rest are ready for the shoot. */
+  equipmentAvailable: boolean;
+  /** Why the equipment is not available, and what is being done about it. */
+  equipmentNote: string;
   estimatedCost: number;
   /** Other content items (same client) shot on the same day. */
   coveredIds: string[];
@@ -114,7 +126,7 @@ export interface ShootPlan {
 
 export type FootageType = 'Camera' | 'AI / stock video' | 'Voice';
 
-/** Stage 4: shoot captured and Drive upload. */
+/** Shoot stage, Shooting / Files uploaded steps: footage on Drive. */
 export interface ShootCapture {
   footageTypes: FootageType[];
   driveLink: string;
@@ -143,7 +155,7 @@ export interface Correction {
 
 export type ClientResponse = 'Pending' | 'Changes requested' | 'No changes' | 'Approved';
 
-/** Stage 5: editing (or poster design), team correction and client approval. */
+/** Editing (or poster design): folders, versions, team changes and client feedback. */
 export interface EditWork {
   beforeLink: string;
   afterLink: string;
@@ -212,24 +224,34 @@ export interface Lead {
   notes: string;
 }
 
-export type AdsStatus = 'Not done' | 'Set up' | 'Ads active' | 'Ads stopped';
+export type AdsStatus = 'Not started' | 'Set up' | 'Running' | 'Paused' | 'Completed';
 
 export interface AdsResults {
   reach: number;
   impressions: number;
   clicks: number;
-  /** Ad amount spent (₹). Required when stopped. */
+  /** Ad amount spent (₹). Required to complete. */
   spend: number;
-  /** Leads count. Required when stopped. */
+  /** Leads count. Required to complete. */
   leadsCount: number;
   /** How many of those leads became customers. Can't be more than the leads count. */
   convertedCount?: number;
-  /** SMM manager amount (₹). Required when stopped. */
-  smmAmount: number;
   notes: string;
 }
 
-/** Stage 7: Meta Ads for this content (the Ad requirement toggle). */
+/** An earlier run of the same ad, kept with its own results when the client asks to run it again. */
+export interface AdsRun {
+  no: number;
+  amount: number;
+  startAt: string;
+  endAt: string;
+  results?: AdsResults;
+  /** When it was closed to start the next run. */
+  closedAt: string;
+  closedBy: string;
+}
+
+/** Stage 7: Meta Ads for this content (the Ad requirement toggle). The fields below are the current run. */
 export interface Ads {
   enabled: boolean;
   amount: number;
@@ -239,6 +261,8 @@ export interface Ads {
   results?: AdsResults;
   leads: Lead[];
   history?: StageEvent[];
+  /** Earlier runs of this ad, oldest first. */
+  runs?: AdsRun[];
 }
 
 export interface Content {

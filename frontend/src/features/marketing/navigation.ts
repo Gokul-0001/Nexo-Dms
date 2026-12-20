@@ -10,6 +10,6 @@ export const marketingNav: ServiceNav = {
     { to: '/marketing/calendar', label: 'Calendar', icon: 'calendar', page: 'calendar' },
     { to: '/marketing/content', label: 'Content', icon: 'content', page: 'content' },
     { to: '/marketing/ads', label: 'Ads & Leads', icon: 'ads', page: 'ads' },
-    { to: '/marketing/tasks', label: 'My Tasks', icon: 'tasks', page: 'tasks' },
+    { to: '/marketing/tasks', label: 'Tasks', icon: 'tasks', page: 'tasks' },
   ],
 };

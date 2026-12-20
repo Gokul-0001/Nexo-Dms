@@ -127,3 +127,30 @@
     background-clip: content-box;
   }
 }
+
+/* Printing (e.g. an invoice): only the page content, on white paper. Mark anything else with .no-print. */
+@media print {
+  aside,
+  header,
+  nav[aria-label='Breadcrumb'],
+  .no-print {
+    display: none !important;
+  }
+  html,
+  body,
+  .h-screen,
+  main {
+    height: auto !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+  main {
+    padding: 0 !important;
+  }
+  .print-sheet {
+    border: 0 !important;
+    box-shadow: none !important;
+    color: #111 !important;
+    background: #fff !important;
+  }
+}

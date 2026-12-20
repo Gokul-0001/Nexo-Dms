@@ -1,7 +1,7 @@
 import { ActivityEntry, Client, Expense, Invoice, Member, PageKey, Permissions, Role, Settings } from '@/shared/types/index';
-import { Ads, Content, ContentType, Format, MarketingPlan, Stage, StageEvent, StageKey } from '@/features/marketing/types';
+import { Ads, Content, ContentType, Format, MarketingPlan, PaymentKind, Stage, StageEvent, StageKey } from '@/features/marketing/types';
 import { addHours, toDay, toISO } from '@/shared/lib/dates';
-import { DEFAULT_PILLARS, DONE_STATUS, STAGE_FLOW, defaultStages } from '@/features/marketing/lib/content';
+import { DEFAULT_PILLARS, DONE, STAGE_ACTIONS, STAGE_FLOW, defaultStages } from '@/features/marketing/lib/content';
 
 export const PAGE_KEYS: { key: PageKey; label: string }[] = [
   { key: 'dashboard', label: 'Dashboard' },
@@ -10,7 +10,7 @@ export const PAGE_KEYS: { key: PageKey; label: string }[] = [
   { key: 'calendar', label: 'Marketing · Calendar' },
   { key: 'content', label: 'Marketing · Content' },
   { key: 'ads', label: 'Marketing · Ads & Leads' },
-  { key: 'tasks', label: 'Marketing · My Tasks' },
+  { key: 'tasks', label: 'Marketing · Tasks' },
   { key: 'members', label: 'Team · Members' },
   { key: 'roles', label: 'Team · Roles & Access' },
   { key: 'billing', label: 'Billing' },
@@ -70,6 +70,20 @@ export const defaultSettings = (): Settings => ({
   ],
 });
 
+/** A stand-in payment screenshot for the demo data. */
+function demoProof(amount: number, kind: PaymentKind, date: string) {
+  const label = { advance: 'Advance', balance: 'Service fee', ads: 'Ads budget' }[kind];
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="360" height="640" viewBox="0 0 360 640">
+<rect width="360" height="640" fill="#f4f6fb"/><rect x="24" y="80" width="312" height="420" rx="18" fill="#fff" stroke="#dfe3ec"/>
+<circle cx="180" cy="160" r="36" fill="#16a34a"/><path d="M163 160l12 12 22-24" stroke="#fff" stroke-width="7" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="180" y="240" font-family="Arial" font-size="18" fill="#475569" text-anchor="middle">Payment successful</text>
+<text x="180" y="290" font-family="Arial" font-size="34" font-weight="700" fill="#0f172a" text-anchor="middle">&#8377;${amount.toLocaleString('en-IN')}</text>
+<text x="180" y="340" font-family="Arial" font-size="15" fill="#64748b" text-anchor="middle">To NEXO Digital · ${label}</text>
+<text x="180" y="370" font-family="Arial" font-size="15" fill="#64748b" text-anchor="middle">${date}</text>
+<text x="180" y="560" font-family="Arial" font-size="12" fill="#94a3b8" text-anchor="middle">Demo screenshot</text></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
 export function buildSeed(): DB {
   const now = new Date();
   const D = (n: number) => toDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() + n));
@@ -122,10 +136,10 @@ export function buildSeed(): DB {
   });
   const members: Member[] = [
     mem('m_aarav', 'Aarav', 'r_admin', ['publish']),
-    mem('m_vikram', 'Vikram', 'r_lead', ['script', 'schedule', 'publish']),
+    mem('m_vikram', 'Vikram', 'r_lead', ['script', 'shoot', 'publish']),
     mem('m_diya', 'Diya', 'r_script', ['script']),
-    mem('m_karan', 'Karan', 'r_shoot', ['schedule', 'shoot'], [D(2)]),
-    mem('m_rohit', 'Rohit', 'r_shoot', ['schedule', 'shoot']),
+    mem('m_karan', 'Karan', 'r_shoot', ['shoot'], [D(2)]),
+    mem('m_rohit', 'Rohit', 'r_shoot', ['shoot']),
     mem('m_meera', 'Meera', 'r_editor', ['edit']),
     mem('m_sana', 'Sana', 'r_editor', ['edit']),
     mem('m_isha', 'Isha', 'r_editor', ['design']),
@@ -166,6 +180,12 @@ export function buildSeed(): DB {
     services: ['marketing'],
     createdAt: D(-120),
   });
+  const social = (platform: string, handle: string): NonNullable<Client['socials']>[number] => ({
+    id: `soc_${platform.toLowerCase().replace(/\W/g, '')}_${handle.replace(/\W/g, '')}`,
+    platform,
+    handle,
+    password: 'Demo@1234',
+  });
   const clients: Client[] = [
     cl('c_bloom', 'Bloom Cafe', 'BLOOM', true, 'Ritika Shah', '98765 43210', 'ritika@bloomcafe.in', 'MG Road, Pune', [
       'Sameer Patil (cafe manager)',
@@ -174,6 +194,12 @@ export function buildSeed(): DB {
     cl('c_fitzone', 'FitZone Gym', 'FITZONE', false, 'Manoj Rao', '99887 76655', 'manoj@fitzone.in', 'Koramangala, Bengaluru'),
     cl('c_urban', 'Urban Salon', 'URBAN', true, 'Neha Jain', '91234 56789', 'neha@urbansalon.in', 'Bandra, Mumbai'),
   ];
+  clients[0].socials = [
+    social('Instagram', '@bloomcafe.pune'),
+    social('Facebook', 'Bloom Cafe Pune'),
+    social('Google Business', 'Bloom Cafe, MG Road'),
+  ];
+  clients[2].socials = [social('Instagram', '@urbansalon.bandra'), social('YouTube', '@UrbanSalonMumbai')];
 
   const plan = (
     id: string,
@@ -187,11 +213,8 @@ export function buildSeed(): DB {
     st: number,
     e: number,
     status: MarketingPlan['status'],
-    paid: [boolean, boolean],
+    pays: [PaymentKind, number, number][],
   ): MarketingPlan => {
-    const half = Math.round(fee / 2);
-    const got = (yes: boolean, day: number) =>
-      yes ? { status: 'Received' as const, receivedAt: T(day, 11), receivedBy: 'm_aarav', method: 'UPI' } : { status: 'Pending' as const };
     return {
       id,
       clientId,
@@ -206,19 +229,46 @@ export function buildSeed(): DB {
       startDate: D(st),
       endDate: D(e),
       status,
-      advance: { amount: half, dueDate: D(st), ...got(paid[0], st) },
-      balance: { amount: fee - half, dueDate: D(st + 15), ...got(paid[1], st + 15) },
+      balanceDueDate: D(st + 15),
+      payments: pays.map(([kind, amount, day], i) => ({
+        id: `${id}_pay${i + 1}`,
+        kind,
+        amount,
+        at: T(st + day, 11),
+        by: i % 2 ? 'm_priya' : 'm_aarav',
+        method: i % 3 === 2 ? 'Bank transfer' : 'UPI',
+        reference: `UTR${(483920 + i * 7713 + fee).toString().slice(0, 6)}`,
+        proof: demoProof(amount, kind, D(st + day)),
+        proofName: `payment-${i + 1}.png`,
+        note: '',
+      })),
       createdAt: D(st),
     };
   };
   const plans: MarketingPlan[] = [
-    plan('p_bloom2', 'c_bloom', 'Basic', '', [4, 8, 8], 15000, 2500, ['Tue', 'Thu'], -90, -60, 'Completed', [true, true]),
-    plan('p_bloom', 'c_bloom', 'Medium', '', [6, 12, 12], 20000, 3500, ['Mon', 'Wed', 'Fri'], -13, 17, 'Active', [true, false]),
-    plan('p_fit', 'c_fitzone', 'Medium', '', [6, 12, 12], 20000, 3500, ['Mon', 'Thu'], -170, -140, 'Completed', [true, true]),
-    plan('p_fit2', 'c_fitzone', 'Basic', '', [4, 8, 8], 15000, 2500, ['Tue', 'Fri'], 2, 32, 'Active', [false, false]),
+    plan('p_bloom2', 'c_bloom', 'Basic', '', [4, 8, 8], 15000, 2500, ['Tue', 'Thu'], -90, -60, 'Completed', [
+      ['advance', 7500, 0],
+      ['ads', 2500, 0],
+      ['balance', 7500, 15],
+    ]),
+    // Paid less than half up front, then part of the rest; extra ads money later for a second run.
+    plan('p_bloom', 'c_bloom', 'Medium', '', [6, 12, 12], 20000, 3500, ['Mon', 'Wed', 'Fri'], -13, 17, 'Active', [
+      ['advance', 8000, 0],
+      ['ads', 3500, 0],
+      ['balance', 5000, 9],
+      ['ads', 3000, 10],
+    ]),
+    plan('p_fit', 'c_fitzone', 'Medium', '', [6, 12, 12], 20000, 3500, ['Mon', 'Thu'], -170, -140, 'Completed', [
+      ['advance', 10000, 0],
+      ['ads', 3500, 1],
+      ['balance', 10000, 14],
+    ]),
+    plan('p_fit2', 'c_fitzone', 'Basic', '', [4, 8, 8], 15000, 2500, ['Tue', 'Fri'], 2, 32, 'Active', []),
     plan('p_urban', 'c_urban', 'Custom', 'Festive season: more reels', [4, 14, 10], 24000, 5000, ['Tue', 'Fri'], -20, 10, 'Active', [
-      true,
-      true,
+      ['advance', 12000, 0],
+      ['ads', 5000, 0],
+      ['balance', 6000, 8],
+      ['balance', 6000, 16],
     ]),
   ];
 
@@ -229,7 +279,7 @@ export function buildSeed(): DB {
     const by = who[0] ?? 'm_vikram';
     const nowISO = toISO(now);
     const past = (t: string) => (t > nowISO ? addHours(nowISO, -2) : t);
-    const done = status === DONE_STATUS[sg.key];
+    const done = status === DONE;
     const end = done ? addHours(sg.plannedAt, lateH) : past(addHours(sg.plannedAt, -4));
     const step = (i: number) => past(addHours(end, -(idx - i) * 6));
     const history: StageEvent[] = flow.slice(0, idx).map((from, i) => ({
@@ -239,7 +289,8 @@ export function buildSeed(): DB {
       reason: '',
       fromStatus: from,
       toStatus: flow[i + 1],
-      by: flow[i + 1] === 'Approved' || flow[i + 1] === 'Checked' ? 'm_vikram' : by,
+      action: STAGE_ACTIONS[sg.key].find((a) => a.from === from && a.to === flow[i + 1] && !a.back)?.label,
+      by: flow[i + 1] === 'Client review' || (sg.key === 'shoot' && flow[i + 1] === DONE) ? 'm_vikram' : by,
     }));
     const out: Stage = { ...sg, status, assigneeIds: who.length ? who : sg.assigneeIds, history, actualAt: done ? step(idx) : undefined };
     const at = (s: string) => history.find((h) => h.toStatus === s)?.at;
@@ -249,9 +300,9 @@ export function buildSeed(): DB {
         docLink: idx > 0 ? `https://docs.google.com/document/d/${c.id}-script` : '',
         refLinks: '',
         approvedBy: idx >= 3 ? 'm_vikram' : undefined,
-        approvedAt: idx >= 3 ? at('Approved') : undefined,
+        approvedAt: idx >= 3 ? at('Client review') : undefined,
       };
-    if (sg.key === 'schedule')
+    if (sg.key === 'shoot' && idx >= 1)
       out.plan = {
         alternateAt: '',
         location: 'Client outlet',
@@ -259,47 +310,37 @@ export function buildSeed(): DB {
         personPhone: '',
         personAvailable: idx >= 1,
         clientAvailable: idx >= 2,
-        uniformNeeded: false,
-        cameraNeeded: true,
+        equipmentAvailable: idx >= 2,
+        equipmentNote: '',
         estimatedCost: 1500,
         coveredIds: [],
       };
-    if (sg.key === 'shoot' && idx >= 3)
+    if (sg.key === 'shoot' && idx >= 4)
       out.capture = {
         footageTypes: ['Camera'],
         driveLink: `https://drive.google.com/drive/folders/${c.id}-raw`,
         folderName: `Nexo Footage / ${c.clientId} / ${sg.plannedAt.slice(0, 10)}`,
         files: 24,
         uploadedBy: by,
-        uploadedAt: at('Uploaded'),
-        checkedBy: idx >= 4 ? 'm_vikram' : undefined,
-        checkedAt: idx >= 4 ? at('Checked') : undefined,
+        uploadedAt: at('Files uploaded'),
+        checkedBy: idx >= 5 ? 'm_vikram' : undefined,
+        checkedAt: idx >= 5 ? at(DONE) : undefined,
       };
     if (sg.key === 'edit' || sg.key === 'design') {
-      const v1 = at('Edited');
       out.work = {
         beforeLink: `https://drive.google.com/drive/folders/${c.id}-raw`,
         afterLink: `https://drive.google.com/drive/folders/${c.id}-edited`,
         scriptLink: `https://docs.google.com/document/d/${c.id}-script`,
         versions:
-          idx >= 2 ? [{ no: 1, link: `https://drive.google.com/file/d/${c.id}-v1`, notes: 'First draft', by, at: v1 ?? step(2) }] : [],
-        corrections:
-          idx >= 3
-            ? [{ round: 1, notes: 'Trim the intro, brighter colour grade', by: 'm_vikram', at: at('Team correction') ?? step(3) }]
+          idx >= 2
+            ? [{ no: 1, link: `https://drive.google.com/file/d/${c.id}-v1`, notes: 'First draft', by, at: at('Team review') ?? step(2) }]
             : [],
-        client: idx >= 6 ? 'Approved' : 'Pending',
+        corrections: [],
+        client: idx >= 4 ? 'Approved' : 'Pending',
         clientNote: '',
-        clientAt: idx >= 6 ? step(6) : undefined,
-        sharedWithSmmAt: idx >= 6 ? step(6) : undefined,
+        clientAt: idx >= 4 ? step(4) : undefined,
+        sharedWithSmmAt: idx >= 4 ? step(4) : undefined,
       };
-      if (idx >= 4)
-        out.work.versions.push({
-          no: 2,
-          link: `https://drive.google.com/file/d/${c.id}-v2`,
-          notes: 'Corrected',
-          by,
-          at: at('Corrected') ?? step(4),
-        });
     }
     return out;
   };
@@ -347,8 +388,8 @@ export function buildSeed(): DB {
         changes: [],
       },
       ads: ads
-        ? { enabled: true, startAt: addHours(publishAt, 1), endAt: addHours(publishAt, 73), status: 'Not done', leads: [], ...ads }
-        : { enabled: false, amount: 0, startAt: '', endAt: '', status: 'Not done', leads: [] },
+        ? { enabled: true, startAt: addHours(publishAt, 1), endAt: addHours(publishAt, 73), status: 'Set up', leads: [], ...ads }
+        : { enabled: false, amount: 0, startAt: '', endAt: '', status: 'Not started', leads: [] },
     };
     base.stages = defaultStages(format, generalPost, publishAt, 'm_nisha').map((sg) =>
       fill(
@@ -360,29 +401,22 @@ export function buildSeed(): DB {
       ),
     );
     const pub = base.stages.find((x) => x.key === 'publish')!;
-    base.publish.status = pub.status as Content['publish']['status'];
-    if (pub.status !== 'Not prepared') {
+    base.publish.status = pub.status === DONE ? 'Posted' : pub.status === 'Scheduled' ? 'Scheduled' : 'Not prepared';
+    if (pub.status !== 'Not started') {
       base.publish.platforms = ['Instagram', 'Facebook'];
       base.publish.caption = `${name} ✨`;
       base.publish.hashtags = '#nexo #local';
     }
-    if (pub.status === 'Posted') {
+    if (pub.status === DONE) {
       base.publish.liveLink = `https://instagram.com/p/${id}`;
       base.publish.postedAt = pub.actualAt;
     }
-    if (pub.status === 'Incomplete') pub.delayReason = 'Client asked to hold the post';
+    if (base.id === 'k11') pub.delayReason = 'Client asked to hold the post';
     base.teamIds = [...new Set(base.stages.flatMap((x) => x.assigneeIds))];
     return base;
   };
 
-  const DONE_ALL = {
-    script: 'Completed',
-    schedule: 'Approved',
-    shoot: 'Checked',
-    edit: 'Completed',
-    design: 'Completed',
-    publish: 'Posted',
-  };
+  const DONE_ALL = { script: DONE, shoot: DONE, edit: DONE, design: DONE, publish: DONE };
   const contents: Content[] = [
     mk(
       'k1',
@@ -396,10 +430,10 @@ export function buildSeed(): DB {
       -9,
       18,
       DONE_ALL,
-      { script: ['m_diya'], schedule: ['m_karan'], shoot: ['m_karan'], edit: ['m_meera'] },
+      { script: ['m_diya'], shoot: ['m_karan'], edit: ['m_meera'] },
       {
         amount: 2500,
-        status: 'Ads stopped',
+        status: 'Completed',
         results: {
           reach: 18400,
           impressions: 31200,
@@ -407,9 +441,27 @@ export function buildSeed(): DB {
           spend: 2480,
           leadsCount: 14,
           convertedCount: 5,
-          smmAmount: 1000,
           notes: 'Strong weekend response',
         },
+        runs: [
+          {
+            no: 1,
+            amount: 1000,
+            startAt: T(-16, 10),
+            endAt: T(-14, 10),
+            results: {
+              reach: 7200,
+              impressions: 11800,
+              clicks: 210,
+              spend: 990,
+              leadsCount: 6,
+              convertedCount: 2,
+              notes: 'Test run',
+            },
+            closedAt: T(-13, 12),
+            closedBy: 'm_nisha',
+          },
+        ],
         leads: [
           { id: 'l1', name: 'Ankit Mehta', phone: '90000 11111', email: '', source: 'Meta lead form', status: 'Converted', notes: '' },
           { id: 'l2', name: 'Sneha P', phone: '90000 22222', email: '', source: 'Meta lead form', status: 'Contacted', notes: '' },
@@ -432,8 +484,8 @@ export function buildSeed(): DB {
       'Brand Awareness',
       -2,
       17,
-      { script: 'Completed', schedule: 'Planned' },
-      { script: ['m_diya'], schedule: ['m_karan'], shoot: ['m_karan'], edit: ['m_sana'] },
+      { script: DONE, shoot: 'Planning' },
+      { script: ['m_diya'], shoot: ['m_karan'], edit: ['m_sana'] },
     ),
     mk(
       'k4',
@@ -446,9 +498,9 @@ export function buildSeed(): DB {
       'Showcase',
       2,
       18,
-      { script: 'Completed', schedule: 'Approved', shoot: 'Shooting' },
-      { script: ['m_diya'], schedule: ['m_rohit'], shoot: ['m_rohit'], edit: ['m_meera'] },
-      { amount: 3000 },
+      { script: DONE, shoot: 'Shooting' },
+      { script: ['m_diya'], shoot: ['m_rohit'], edit: ['m_meera'] },
+      { amount: 1500 },
     ),
     mk(
       'k5',
@@ -461,7 +513,7 @@ export function buildSeed(): DB {
       'Promotional',
       4,
       10,
-      { script: 'Completed', design: 'In progress' },
+      { script: DONE, design: 'Designing' },
       { script: ['m_diya'], design: ['m_isha'] },
     ),
     mk(
@@ -475,7 +527,7 @@ export function buildSeed(): DB {
       'General',
       6,
       12,
-      { script: 'Prepared' },
+      { script: 'Team review' },
       { script: ['m_diya'] },
     ),
     mk(
@@ -491,7 +543,7 @@ export function buildSeed(): DB {
       20,
       {},
       { script: ['m_diya'] },
-      { amount: 2000 },
+      { amount: 1000 },
     ),
     mk(
       'k8',
@@ -504,9 +556,9 @@ export function buildSeed(): DB {
       'Showcase',
       1,
       19,
-      { script: 'Completed', schedule: 'Approved', shoot: 'Checked', edit: 'Team correction' },
-      { script: ['m_diya'], schedule: ['m_rohit'], shoot: ['m_rohit'], edit: ['m_sana'] },
-      { amount: 2500, status: 'Ads active' },
+      { script: DONE, shoot: DONE, edit: 'Editing' },
+      { script: ['m_diya'], shoot: ['m_rohit'], edit: ['m_sana'] },
+      { amount: 2500, status: 'Running' },
     ),
     mk(
       'k9',
@@ -519,9 +571,9 @@ export function buildSeed(): DB {
       'Advertisement',
       5,
       18,
-      { script: 'Approved', schedule: 'Deciding' },
-      { script: ['m_diya'], schedule: ['m_karan'] },
-      { amount: 2500 },
+      { script: 'Client review' },
+      { script: ['m_diya'], shoot: ['m_karan'] },
+      { amount: 2000 },
     ),
     mk('k10', 'p_urban', 'c_urban', 'Salon tour poster', 'poster', true, 'Behind the scenes', 'Brand Awareness', -7, 12, DONE_ALL, {
       script: ['m_diya'],
@@ -538,7 +590,7 @@ export function buildSeed(): DB {
       'Festival',
       -1,
       9,
-      { script: 'Completed', edit: 'Completed', publish: 'Incomplete' },
+      { script: DONE, edit: DONE, publish: 'Preparing' },
       { script: ['m_diya'], edit: ['m_meera'] },
     ),
   ];

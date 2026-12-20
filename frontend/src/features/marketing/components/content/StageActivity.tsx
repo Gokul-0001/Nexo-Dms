@@ -5,7 +5,7 @@ import type { Member } from '@/shared/types/index';
 import { durationText, fmtDT, fmtTime, toDay } from '@/shared/lib/dates';
 import { Badge, Segmented, Tag } from '@/shared/ui';
 import { cn } from '@/shared/lib/cn';
-import { DONE_STATUS } from '@/features/marketing/lib/content';
+import { DONE } from '@/features/marketing/lib/content';
 import { GRACE_MS } from '@/features/marketing/lib/delay';
 
 type Row = StageEvent & { stage: string; stageKey: StageKey; deadline: string };
@@ -34,7 +34,10 @@ export function StageActivity({ c, members, stageKey }: { c: Content; members: M
   const stage = c.stages.find((s) => s.key === stageKey) ?? c.stages[0];
   const all: Row[] = (scope === 'stage' ? [stage] : c.stages)
     .flatMap((s) => s.history.map((h) => ({ ...h, stage: s.name, stageKey: s.key, deadline: s.plannedAt })))
-    .sort((a, b) => b.at.localeCompare(a.at));
+    .map((h, i) => ({ h, i }))
+    // Newest first; entries saved in the same moment keep the order they happened in.
+    .sort((a, b) => b.h.at.localeCompare(a.h.at) || b.i - a.i)
+    .map(({ h }) => h);
   const rows = all;
   const name = (id?: string) => (!id ? 'Someone' : id === 'system' ? 'System' : (members.find((m) => m.id === id)?.name ?? 'Someone'));
   const last = all[0];
@@ -104,7 +107,7 @@ export function StageActivity({ c, members, stageKey }: { c: Content; members: M
 }
 
 function Entry({ h, who, showStage, now }: { h: Row; who: string; showStage: boolean; now: number }) {
-  const done = !!h.toStatus && h.toStatus === DONE_STATUS[h.stageKey];
+  const done = !!h.toStatus && h.toStatus === DONE;
   const Icon = h.override
     ? ShieldAlert
     : done
@@ -131,7 +134,7 @@ function Entry({ h, who, showStage, now }: { h: Row; who: string; showStage: boo
   if (h.type === 'Status' && h.fromStatus && h.toStatus)
     title = (
       <>
-        <b>{who}</b> changed the status
+        <b>{who}</b> {h.action ? <span className={h.back ? 'text-warning' : ''}>· {h.action}</span> : 'changed the status'}
       </>
     );
   else if (h.type === 'Note') title = <span>{h.reason}</span>;

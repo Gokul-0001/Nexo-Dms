@@ -1,6 +1,7 @@
-import type { Content, ContentType, Format, MarketingPlan, Stage, StageKey } from '@/features/marketing/types';
+import type { Content, ContentType, Format, MarketingPlan, Stage, StageEvent, StageKey } from '@/features/marketing/types';
 import type { RoleLevel } from '@/shared/types/index';
 import { addHours } from '@/shared/lib/dates';
+import { advanceReceived } from './payments';
 
 export const FORMAT_LABEL: Record<Format, string> = { reel: 'Reel', poster: 'Poster', story: 'Story' };
 
@@ -22,68 +23,148 @@ export const defaultGeneralPost = (f: Format) => f !== 'reel';
 
 export const STAGE_NAMES: Record<StageKey, string> = {
   script: 'Script',
-  schedule: 'Shoot schedule',
-  shoot: 'Shoot & upload',
-  edit: 'Editing & approval',
-  design: 'Design & approval',
+  shoot: 'Shoot',
+  edit: 'Editing',
+  design: 'Design',
   publish: 'Posting',
 };
 
 /** Who usually owns each stage (shown as the assignee label). */
 export const STAGE_OWNER: Record<StageKey, string> = {
   script: 'Script writer',
-  schedule: 'Shoot coordinator',
-  shoot: 'Shoot team',
+  shoot: 'Cameraman / shoot team',
   edit: 'Editor',
   design: 'Designer',
   publish: 'Social Media Manager',
 };
 
-const EDIT_FLOW = ['Not started', 'In progress', 'Edited', 'Team correction', 'Corrected', 'Client approval', 'Completed'];
+export const DONE = 'Completed';
+export const NOT_STARTED = 'Not started';
 
-/** Status options of every stage, in order (SOP). */
+/** The steps of every stage, in order. Every stage starts at Not started and ends at Completed. */
 export const STAGE_FLOW: Record<StageKey, string[]> = {
-  script: ['Planning', 'Prepared', 'Update requested', 'Approved', 'Completed'],
-  schedule: ['Deciding', 'Planned', 'Approved'],
-  shoot: ['Not started', 'Shooting', 'Shoot completed', 'Uploaded', 'Checked'],
-  edit: EDIT_FLOW,
-  design: EDIT_FLOW,
-  publish: ['Not prepared', 'Scheduled', 'Posted', 'Incomplete'],
+  script: [NOT_STARTED, 'Writing', 'Team review', 'Client review', DONE],
+  shoot: [NOT_STARTED, 'Planning', 'Ready to shoot', 'Shooting', 'Files uploaded', DONE],
+  edit: [NOT_STARTED, 'Editing', 'Team review', 'Client review', DONE],
+  design: [NOT_STARTED, 'Designing', 'Team review', 'Client review', DONE],
+  publish: [NOT_STARTED, 'Preparing', 'Scheduled', DONE],
 };
 
-/** The status that means the stage is finished. */
-export const DONE_STATUS: Record<StageKey, string> = {
-  script: 'Completed',
-  schedule: 'Approved',
-  shoot: 'Checked',
-  edit: 'Completed',
-  design: 'Completed',
-  publish: 'Posted',
+/** What each step means, shown under the progress bar. */
+export const STEP_HINT: Record<string, string> = {
+  [NOT_STARTED]: 'Not started yet.',
+  Writing: 'The script is being written. Add the script document link.',
+  Editing: 'The video is being edited. Upload each draft as a new version.',
+  Designing: 'The poster is being designed. Upload each draft as a new version.',
+  'Team review': 'The Team Lead checks it, then approves it or asks for changes.',
+  'Client review': 'Sent to the client. Record their approval, or the changes they asked for.',
+  Planning: 'Fix the date, place and cameraman, and confirm everyone and everything is available.',
+  'Ready to shoot': 'Everything is confirmed. Start the shoot on the day, or reschedule if something changes.',
+  Shooting: 'Shooting now. Upload the footage to Drive and save the folder link.',
+  'Files uploaded': 'Footage is on Drive. The Team Lead checks it.',
+  Preparing: 'Write the caption and hashtags and choose the platforms.',
+  Scheduled: 'Scheduled on the platform. Mark it posted with the live link.',
+  [DONE]: 'This stage is finished.',
 };
 
-/** Statuses that need a written reason. */
-export const REASON_STATUSES = ['Update requested', 'Team correction', 'Incomplete'];
+/** A button that moves a stage to another step. Send-backs need a reason and are counted as rounds. */
+export interface StageAction {
+  id: string;
+  label: string;
+  from: string;
+  to: string;
+  back?: StageEvent['back'];
+  /** Only the Team Lead or Admin can press it. */
+  lead?: boolean;
+  /** Short line under the button. */
+  hint?: string;
+}
 
-export const isDone = (s: Stage) => s.status === DONE_STATUS[s.key] || s.status === 'Skipped';
+const reviewFlow = (work: string, start: string, thing: string): StageAction[] => [
+  { id: 'start', label: start, from: NOT_STARTED, to: work },
+  { id: 'submit', label: 'Send for team review', from: work, to: 'Team review' },
+  { id: 'teamOk', label: 'Team approved · send to client', from: 'Team review', to: 'Client review', lead: true },
+  { id: 'teamBack', label: 'Team asks changes', from: 'Team review', to: work, back: 'team', lead: true },
+  { id: 'clientOk', label: 'Client approved', from: 'Client review', to: DONE, hint: `Completes the ${thing}.` },
+  { id: 'clientBack', label: 'Client asks changes', from: 'Client review', to: work, back: 'client' },
+];
+
+/** Every button of every stage. Only the ones whose `from` is the current step are shown. */
+export const STAGE_ACTIONS: Record<StageKey, StageAction[]> = {
+  script: reviewFlow('Writing', 'Start writing', 'script'),
+  edit: [...reviewFlow('Editing', 'Start editing', 'edit')].map((a) =>
+    a.id === 'clientOk' ? { ...a, hint: 'Completes editing and shares the final file with the Social Media Manager.' } : a,
+  ),
+  design: [...reviewFlow('Designing', 'Start designing', 'design')].map((a) =>
+    a.id === 'clientOk' ? { ...a, hint: 'Completes the design and shares the final file with the Social Media Manager.' } : a,
+  ),
+  shoot: [
+    { id: 'start', label: 'Start planning', from: NOT_STARTED, to: 'Planning' },
+    { id: 'ready', label: 'Confirm shoot plan', from: 'Planning', to: 'Ready to shoot' },
+    { id: 'notReady', label: 'Not ready · reschedule', from: 'Ready to shoot', to: 'Planning', back: 'reschedule' },
+    { id: 'shoot', label: 'Start shoot', from: 'Ready to shoot', to: 'Shooting' },
+    { id: 'upload', label: 'Footage uploaded', from: 'Shooting', to: 'Files uploaded' },
+    { id: 'check', label: 'Footage checked', from: 'Files uploaded', to: DONE, lead: true, hint: 'Completes the shoot.' },
+    { id: 'fix', label: 'Footage has problems', from: 'Files uploaded', to: 'Shooting', back: 'fix', lead: true },
+  ],
+  publish: [
+    { id: 'start', label: 'Start preparing', from: NOT_STARTED, to: 'Preparing' },
+    { id: 'schedule', label: 'Mark scheduled', from: 'Preparing', to: 'Scheduled', hint: 'For posts scheduled on the platform.' },
+    { id: 'postNow', label: 'Mark posted', from: 'Preparing', to: DONE, hint: 'Posted directly, without scheduling.' },
+    { id: 'post', label: 'Mark posted', from: 'Scheduled', to: DONE },
+    { id: 'unschedule', label: 'Back to preparing', from: 'Scheduled', to: 'Preparing', back: 'reschedule' },
+  ],
+};
+
+/** Admin only: reopen a finished stage at its last step. */
+export const reopenAction = (key: StageKey): StageAction => {
+  const flow = STAGE_FLOW[key];
+  return { id: 'reopen', label: 'Reopen', from: DONE, to: flow[flow.length - 2], back: 'reopen', lead: true };
+};
+
+/** Posting progress for lists: the Posting stage's step, with Completed shown as Posted. */
+export const postingStatus = (c: Content) => {
+  const s = c.stages.find((x) => x.key === 'publish');
+  return !s ? c.publish.status : s.status === DONE ? 'Posted' : s.status;
+};
+
+export const isDone = (s: Stage) => s.status === DONE || s.status === 'Skipped';
 export const isOpen = (s: Stage) => !isDone(s);
-export const isStarted = (s: Stage) => s.status !== STAGE_FLOW[s.key][0];
-/** True when the stage has reached `status` or a later one. */
+export const isStarted = (s: Stage) => s.status !== NOT_STARTED;
+/** True when the stage has reached `status` or a later step. */
 export const reached = (s: Stage, status: string) => isDone(s) || STAGE_FLOW[s.key].indexOf(s.status) >= STAGE_FLOW[s.key].indexOf(status);
+/** Step number (1-based) and total, for "Step 2 of 5". */
+export const stepOf = (s: Stage) => ({ no: Math.max(0, STAGE_FLOW[s.key].indexOf(s.status)) + 1, total: STAGE_FLOW[s.key].length });
+
+/** The buttons available right now for a stage (Admin also gets Reopen on a finished stage). */
+export const actionsFor = (s: Stage, level: RoleLevel): StageAction[] => [
+  ...STAGE_ACTIONS[s.key].filter((a) => a.from === s.status),
+  ...(s.status === DONE && level === 'admin' ? [reopenAction(s.key)] : []),
+];
+
+export const findAction = (key: StageKey, id: string) =>
+  id === 'reopen' ? reopenAction(key) : STAGE_ACTIONS[key].find((a) => a.id === id);
+
+/** How many times the stage was sent back, by kind. */
+export const roundsOf = (s: Stage) => {
+  const n = (k: StageEvent['back']) => s.history.filter((h) => h.back === k).length;
+  return { team: n('team'), client: n('client'), reschedule: n('reschedule'), fix: n('fix') };
+};
 
 export const stageKeysFor = (format: Format, generalPost: boolean): StageKey[] => [
   'script',
-  ...(generalPost ? [] : (['schedule', 'shoot'] as StageKey[])),
+  ...(generalPost ? [] : (['shoot'] as StageKey[])),
   format === 'poster' ? 'design' : 'edit',
   'publish',
 ];
 
 // Default deadline: hours before the publish time.
-const OFFSET_H: Record<StageKey, number> = { script: 168, schedule: 120, shoot: 96, edit: 48, design: 48, publish: 0 };
+const OFFSET_H: Record<StageKey, number> = { script: 168, shoot: 96, edit: 48, design: 48, publish: 0 };
 
 export const newStage = (key: StageKey, publishAt: string, managerId: string): Stage => ({
   key,
   name: STAGE_NAMES[key],
-  status: STAGE_FLOW[key][0],
+  status: NOT_STARTED,
   assigneeIds: key === 'publish' && managerId ? [managerId] : [],
   plannedAt: addHours(publishAt, -OFFSET_H[key]),
   notes: '',
@@ -102,70 +183,89 @@ export const contentTeamIds = (c: Content): string[] => [
   ...new Set([c.managerId, ...(c.teamIds ?? []), ...c.stages.flatMap((s) => s.assigneeIds)].filter(Boolean)),
 ];
 
-export const advanceReceived = (p?: MarketingPlan) => !p || p.advance?.status === 'Received';
+export { advanceReceived };
 
-/** Why a stage can't move yet, or null when it can. Admin may override with a reason. */
+/** Why a stage can't start yet, or null when it can. Admin may override with a reason. */
 export function lockReason(c: Content, s: Stage, plan?: MarketingPlan): string | null {
   if (!advanceReceived(plan)) return 'Waiting for the advance payment to be received';
   const i = c.stages.findIndex((x) => x.key === s.key);
   const prev = c.stages[i - 1];
-  if (!prev) return null;
-  // The shoot can be scheduled as soon as the script is approved.
-  if (s.key === 'schedule') return reached(prev, 'Approved') ? null : 'Waiting for the script to be Approved';
-  if (s.key === 'edit' || s.key === 'design') {
-    if (prev.key === 'shoot') return isDone(prev) ? null : 'Waiting for the footage to be uploaded and checked';
-    return isDone(prev) ? null : 'Waiting for the script to be Completed';
-  }
-  if (s.key === 'publish') return isDone(prev) ? null : 'Waiting for client approval and the file to be shared with the SMM';
-  return isDone(prev) ? null : `Waiting for ${prev.name}`;
+  if (!prev || isDone(prev)) return null;
+  return `Waiting for ${prev.name} to be Completed`;
 }
 
 const lead = (level: RoleLevel) => level === 'admin' || level === 'lead';
 
-/** Checks before a status change. Returns the reason it is not allowed yet, or null. */
-export function statusBlocker(c: Content, s: Stage, to: string, level: RoleLevel): string | null {
-  const flow = STAGE_FLOW[s.key];
-  const past = (x: string) => flow.indexOf(to) >= flow.indexOf(x);
-  switch (s.key) {
-    case 'script':
-      if (to !== 'Planning' && !s.script?.docLink?.trim()) return 'Add the script document link first.';
-      if ((to === 'Approved' || to === 'Completed') && !lead(level) && !s.script?.approvedAt)
-        return 'Only the Team Lead or Admin can approve a script.';
-      return null;
-    case 'schedule':
-      if (to === 'Approved') {
-        if (!s.plan?.personAvailable || !s.plan?.clientAvailable) return 'Tick both availabilities (cameraman and client) first.';
-        if (!s.plan?.personName?.trim() && s.assigneeIds.length === 0) return 'Add the cameraman name first.';
-      }
-      return null;
-    case 'shoot':
-      if (past('Uploaded') && !s.capture?.driveLink?.trim()) return 'Save the Drive folder link first.';
-      if (to === 'Checked' && !lead(level)) return 'Only the Team Lead or Admin can mark the footage as checked.';
-      return null;
-    case 'edit':
-    case 'design':
-      if (past('Edited') && !(s.work?.versions?.length ?? 0)) return 'Upload the edited file link (version 1) first.';
-      if (to === 'Completed') {
-        if (!(s.work?.client === 'Approved' || s.work?.client === 'No changes')) return 'Record the client approval first.';
-        if (!s.work?.sharedWithSmmAt) return 'Share the final file with the Social Media Manager first.';
-      }
-      return null;
-    case 'publish':
-      if (to === 'Scheduled' && !c.publish.platforms?.length) return 'Choose the platform in the Publishing tab first.';
-      if (to === 'Posted' && !c.publish.liveLink?.trim()) return 'Paste the live post link in the Publishing tab first.';
-      return null;
+export type Need = { label: string; ok: boolean };
+
+/** What must be filled in before a button can be pressed. Shown as a checklist next to the button. */
+export function needsFor(c: Content, s: Stage, a: StageAction): Need[] {
+  const n = (label: string, ok: boolean): Need => ({ label, ok });
+  const p = s.plan;
+  switch (`${s.key}:${a.id}`) {
+    case 'script:submit':
+      return [n('Script document link saved', !!s.script?.docLink?.trim())];
+    case 'shoot:ready':
+      return [
+        n('Location', !!p?.location?.trim()),
+        n('Cameraman name', !!p?.personName?.trim() || s.assigneeIds.length > 0),
+        n('Cameraman available', !!p?.personAvailable),
+        n('Client available', !!p?.clientAvailable),
+        n('Equipment available, or the reason why not', !!p?.equipmentAvailable || !!p?.equipmentNote?.trim()),
+      ];
+    case 'shoot:upload':
+      return [n('Drive folder link saved', !!s.capture?.driveLink?.trim())];
+    case 'edit:submit':
+    case 'design:submit':
+      return [n('Edited file uploaded (at least version 1)', (s.work?.versions?.length ?? 0) > 0)];
+    case 'publish:schedule':
+      return [n('Platform chosen (Publishing tab)', !!c.publish.platforms?.length), n('Caption written', !!c.publish.caption?.trim())];
+    case 'publish:post':
+    case 'publish:postNow':
+      return [
+        n('Platform chosen (Publishing tab)', !!c.publish.platforms?.length),
+        n('Live post link saved', !!c.publish.liveLink?.trim()),
+      ];
+    default:
+      return [];
   }
+}
+
+/** Can this person update the stage? The people assigned to it, the content manager, the Team Lead and Admin. */
+export const canUpdateStage = (c: Content, s: Stage, userId: string, level: RoleLevel) =>
+  lead(level) || s.assigneeIds.includes(userId) || c.managerId === userId;
+
+/** Who may press a button, in words: "Team Lead or Admin", or the stage's people. */
+export const whoCan = (a: StageAction) => (a.lead ? 'Team Lead or Admin' : 'Person assigned, content manager, Team Lead or Admin');
+
+/** Why a button can't be pressed yet (role or missing details), or null. The server checks the same thing. */
+export function actionBlocker(c: Content, s: Stage, a: StageAction, level: RoleLevel, userId?: string): string | null {
+  if (a.lead && !lead(level)) return `Only the Team Lead or Admin can do "${a.label}".`;
+  if (userId != null && !canUpdateStage(c, s, userId, level))
+    return `Only the person assigned to ${s.name}, the content manager, the Team Lead or Admin can update it.`;
+  const missing = needsFor(c, s, a).filter((x) => !x.ok);
+  return missing.length ? `Fill in first: ${missing.map((x) => x.label.toLowerCase()).join(', ')}.` : null;
 }
 
 /** Fields the system sets itself; never accepted from the screen. */
 export const SYSTEM_FIELDS = {
   script: ['approvedBy', 'approvedAt'],
   capture: ['uploadedBy', 'uploadedAt', 'checkedBy', 'checkedAt'],
-  work: ['versions', 'corrections', 'clientAt', 'sharedWithSmmAt'],
+  work: ['versions', 'corrections', 'client', 'clientNote', 'clientAt', 'sharedWithSmmAt'],
 } as const;
 
 /** Suggested Drive folder: Nexo Footage / Client / dd-mm-yy. */
 export const folderSuggestion = (client: string, at: string) => {
   const [y, m, d] = at.slice(0, 10).split('-');
   return `Nexo Footage / ${client} / ${d}-${m}-${y?.slice(2)}`;
+};
+
+/** What is planned for a content on one day (YYYY-MM-DD): each stage whose deadline falls on it, and the posting. */
+export const plannedOn = (c: Content, day: string): { label: string; done: boolean; key: StageKey }[] => {
+  const items = c.stages
+    .filter((s) => s.status !== 'Skipped' && s.plannedAt?.slice(0, 10) === day)
+    .map((s) => ({ label: s.name, done: isDone(s), key: s.key }));
+  if (!items.some((x) => x.key === 'publish') && c.publish.scheduledAt.slice(0, 10) === day)
+    items.push({ label: STAGE_NAMES.publish, done: c.publish.status === 'Posted', key: 'publish' });
+  return items;
 };
