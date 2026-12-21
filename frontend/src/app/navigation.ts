@@ -6,6 +6,10 @@ export const mainNav: NavItem[] = [
   { to: '/', label: 'Dashboard', icon: 'dash', page: 'dashboard' },
   { to: '/clients', label: 'Clients', icon: 'clients', page: 'clients' },
 ];
+export const leadsNav: NavItem[] = [
+  { to: '/leads', label: 'Leads', icon: 'leads', page: 'leads' },
+  { to: '/meetings', label: 'Meetings & Calls', icon: 'meetings', page: 'meetings' },
+];
 export const services: ServiceNav[] = [marketingNav];
 export const teamNav: NavItem[] = [
   { to: '/team/members', label: 'Members', icon: 'members', page: 'members' },
@@ -14,6 +18,10 @@ export const teamNav: NavItem[] = [
 export const financeNav: NavItem[] = [
   { to: '/billing', label: 'Billing', icon: 'billing', page: 'billing' },
   { to: '/expenses', label: 'Expenses', icon: 'expenses', page: 'expenses' },
+];
+export const payrollNav: NavItem[] = [
+  { to: '/payroll', label: 'Payroll', icon: 'payroll', page: 'payroll' },
+  { to: '/payments', label: 'Payment Tracking', icon: 'payments', page: 'payments' },
 ];
 export const systemNav: NavItem[] = [
   { to: '/reports', label: 'Reports', icon: 'reports', page: 'reports' },
@@ -32,9 +40,11 @@ interface FlatItem extends NavItem {
 
 const flat: FlatItem[] = [
   ...mainNav,
+  ...leadsNav.map((i) => ({ ...i, group: 'Leads' })),
   ...services.flatMap((s) => s.items.map((i) => ({ ...i, group: s.label }))),
   ...teamNav.map((i) => ({ ...i, group: 'Team' })),
   ...financeNav.map((i) => ({ ...i, group: 'Finance' })),
+  ...payrollNav.map((i) => ({ ...i, group: 'Payroll' })),
   ...systemNav.map((i) => ({ ...i, group: 'System' })),
 ];
 

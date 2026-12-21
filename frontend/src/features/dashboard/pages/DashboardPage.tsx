@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
+  ClipboardList,
   Camera,
   ChevronRight,
   CircleCheck,
@@ -22,10 +23,11 @@ import {
 } from 'lucide-react';
 import { clientActive } from '@/features/clients/lib/clientStatus';
 import { invBalance, invStatus } from '@/features/finance/lib/invoiceStatus';
-import { DONE, NOT_STARTED, isDone, postingStatus } from '@/features/marketing/lib/content';
+import { DONE, TASK_LABEL, TASK_TONE, isDone, postingStatus, taskStateOf } from '@/features/marketing/lib/content';
 import { isStageLate, lateStages, stageDelay } from '@/features/marketing/lib/delay';
 import { adsTotals, advanceReceived, paidOf, adsUsed } from '@/features/marketing/lib/payments';
 import { planLabel, planStatus } from '@/features/marketing/lib/plans';
+import { workLate } from '@/features/marketing/lib/workTasks';
 import type { Content, Stage, StageKey } from '@/features/marketing/types';
 import { useContentUI } from '@/features/marketing';
 import { api } from '@/shared/api/index';
@@ -39,8 +41,7 @@ import { Avatar, Badge, Bar, Button, Card, PageHead, StatCard, StatGrid, Tag } f
 import { PipelineBoard } from '../components/PipelineBoard';
 
 const STAGE_ICON: Record<StageKey, LucideIcon> = { script: FileText, shoot: Camera, edit: Scissors, design: Palette, publish: Send };
-/** Steps where the Team Lead acts (approve or check), and the step waiting on the client. */
-const LEAD_STEPS = ['Team review', 'Files uploaded'];
+const SUBMITTED = (s: Stage) => taskStateOf(s) === 'submitted';
 const DAY = 864e5;
 
 /**
@@ -55,6 +56,7 @@ export function DashboardPage() {
   const money_ = can('billing');
   const invs = useQuery(() => (money_ ? api.listInvoices() : Promise.resolve([])));
   const exps = useQuery(() => (can('expenses') ? api.listExpenses() : Promise.resolve([])));
+  const workQ = useQuery(() => api.listWorkTasks());
   const acts = useQuery(() => (can('activity') ? api.listActivity() : Promise.resolve([])));
   if (!loaded || !user) return null;
 
@@ -73,7 +75,10 @@ export function DashboardPage() {
     .flatMap((c) => lateStages(c, now).map((s) => ({ c, s })))
     .sort((a, b) => stageDelay(b.s, now) - stageDelay(a.s, now));
   const allSteps = contents.flatMap((c) => c.stages.map((s) => ({ c, s })));
-  const leadWaiting = allSteps.filter(({ s }) => LEAD_STEPS.includes(s.status));
+  // Submitted to the Team Lead (not yet with the client) or a problem reported by the worker.
+  const leadWaiting = allSteps.filter(
+    ({ s }) => (SUBMITTED(s) && !['Client review', 'Scheduled'].includes(s.status)) || taskStateOf(s) === 'blocked',
+  );
   const clientWaiting = allSteps.filter(({ s }) => s.status === 'Client review');
   const noAdvance = activePlans.filter((p) => !advanceReceived(p));
   const endingSoon = activePlans
@@ -94,14 +99,21 @@ export function DashboardPage() {
   // My tasks
   const mine = allSteps.filter(({ s }) => s.assigneeIds.includes(user.id));
   const myOpen = mine.filter(({ s }) => !isDone(s)).sort((a, b) => a.s.plannedAt.localeCompare(b.s.plannedAt));
+  // Other work from the Tasks page, given to me.
+  const myWork = (workQ.data ?? []).filter((w) => w.assigneeIds.includes(user.id));
+  const myWorkOpen = myWork.filter((w) => w.state !== 'done').sort((a, b) => a.dueAt.localeCompare(b.dueAt));
+  const wn = (st: string[]) => myWorkOpen.filter((w) => st.includes(w.state)).length;
   const myCount = {
-    todo: myOpen.filter(({ s }) => s.status === NOT_STARTED).length,
-    doing: myOpen.filter(({ s }) => s.status !== NOT_STARTED && !['Team review', 'Client review', 'Files uploaded'].includes(s.status))
-      .length,
-    review: myOpen.filter(({ s }) => ['Team review', 'Client review', 'Files uploaded'].includes(s.status)).length,
-    late: myOpen.filter(({ s }) => isStageLate(s, now)).length,
-    done: mine.filter(({ s }) => s.status === DONE && (s.actualAt ?? s.plannedAt ?? '').startsWith(month)).length,
-    dueToday: myOpen.filter(({ s }) => s.plannedAt.slice(0, 10) === t).length,
+    todo: myOpen.filter(({ s }) => taskStateOf(s) === 'todo').length + wn(['todo']),
+    doing: myOpen.filter(({ s }) => ['working', 'blocked'].includes(taskStateOf(s))).length + wn(['working', 'blocked']),
+    changes: myOpen.filter(({ s }) => taskStateOf(s) === 'changes').length + wn(['changes']),
+    review: myOpen.filter(({ s }) => SUBMITTED(s)).length + wn(['submitted']),
+    late: myOpen.filter(({ s }) => isStageLate(s, now)).length + myWorkOpen.filter((w) => workLate(w, now)).length,
+    done:
+      mine.filter(({ s }) => s.status === DONE && (s.actualAt ?? s.plannedAt ?? '').startsWith(month)).length +
+      myWork.filter((w) => w.state === 'done' && (w.doneAt ?? '').startsWith(month)).length,
+    dueToday: myOpen.filter(({ s }) => s.plannedAt.slice(0, 10) === t).length + myWorkOpen.filter((w) => w.dueAt.slice(0, 10) === t).length,
+    open: myOpen.length + myWorkOpen.length,
   };
 
   // Money this month
@@ -148,8 +160,8 @@ export function DashboardPage() {
     {
       icon: UserCheck,
       tone: 'primary' as const,
-      label: 'Team Lead to review',
-      hint: 'Team review or files to check',
+      label: 'Work to check',
+      hint: 'Submitted by the team, or a problem reported',
       n: leadWaiting.length,
       to: '/marketing/tasks',
     },
@@ -216,7 +228,7 @@ export function DashboardPage() {
         </StatGrid>
       ) : (
         <StatGrid>
-          <StatCard label="My open tasks" icon="tasks" value={myOpen.length} />
+          <StatCard label="My open tasks" icon="tasks" value={myCount.open} />
           <StatCard label="Due today" icon="calendar" tone={myCount.dueToday ? 'warning' : 'default'} value={myCount.dueToday} />
           <StatCard label="Late" icon="alert" tone={myCount.late ? 'danger' : 'default'} value={myCount.late} />
           <StatCard label="Completed this month" icon="check" tone="success" value={myCount.done} />
@@ -409,23 +421,56 @@ export function DashboardPage() {
       <Section title="My tasks" icon={CircleCheck} link={can('tasks') ? { to: '/marketing/tasks', label: 'All tasks' } : undefined}>
         <div className="grid grid-cols-4 gap-2">
           <Tile label="To do" value={myCount.todo} />
-          <Tile label="In progress" value={myCount.doing} tone="primary" />
-          <Tile label="In review" value={myCount.review} tone="warning" />
-          <Tile label="Late" value={myCount.late} tone={myCount.late ? 'danger' : undefined} />
+          <Tile label="Working" value={myCount.doing} tone="primary" />
+          <Tile label="Changes requested" value={myCount.changes} tone={myCount.changes ? 'danger' : undefined} />
+          <Tile label="Submitted" value={myCount.review} tone="warning" />
         </div>
-        {myOpen.length === 0 ? (
+        {myCount.open === 0 ? (
           <AllClear text="No open tasks. Nice work." />
         ) : (
-          <ul className="m-0 mt-3 grid list-none gap-1.5 p-0">
-            {myOpen.slice(0, 5).map(({ c, s }) => (
-              <StepRow key={c.id + s.key} c={c} s={s} onOpen={() => ui.open(c.id)}>
-                <span className={cn('text-xs', isStageLate(s, now) ? 'font-semibold text-danger' : 'text-muted-foreground')}>
-                  {s.plannedAt ? fmtDT(s.plannedAt) : 'No deadline'}
-                </span>
-                <Tag s={s.status} />
-              </StepRow>
-            ))}
-          </ul>
+          <>
+            <ul className="m-0 mt-3 grid list-none gap-1.5 p-0">
+              {myOpen.slice(0, 5).map(({ c, s }) => (
+                <StepRow key={c.id + s.key} c={c} s={s} onOpen={() => ui.open(c.id)}>
+                  <span className={cn('text-xs', isStageLate(s, now) ? 'font-semibold text-danger' : 'text-muted-foreground')}>
+                    {s.plannedAt ? fmtDT(s.plannedAt) : 'No deadline'}
+                  </span>
+                  <span className={cn('rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap', TASK_TONE[taskStateOf(s)])}>
+                    {TASK_LABEL[taskStateOf(s)]}
+                  </span>
+                </StepRow>
+              ))}
+            </ul>
+            {/* Other work, below the content stages. */}
+            {myWorkOpen.length > 0 && (
+              <ul className="m-0 mt-1.5 grid list-none gap-1.5 border-t border-border p-0 pt-1.5">
+                {myWorkOpen.slice(0, 4).map((w) => (
+                  <li key={w.id}>
+                    <button
+                      onClick={() => nav('/marketing/tasks')}
+                      className="flex w-full items-center gap-3 rounded-lg p-2 text-left hover:bg-muted"
+                    >
+                      <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-violet-500/12 text-violet-500">
+                        <ClipboardList className="size-4" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium">{w.title}</span>
+                        <span className="block truncate text-xs text-muted-foreground">
+                          Task · {w.clientId ? clientName(w.clientId) : 'General work'}
+                        </span>
+                      </span>
+                      <span className={cn('text-xs', workLate(w, now) ? 'font-semibold text-danger' : 'text-muted-foreground')}>
+                        {fmtDT(w.dueAt)}
+                      </span>
+                      <span className={cn('rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap', TASK_TONE[w.state])}>
+                        {TASK_LABEL[w.state]}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
         )}
       </Section>
     );

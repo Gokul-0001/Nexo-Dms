@@ -10,7 +10,7 @@ import {
   type StageAction,
   actionBlocker,
   actionsFor,
-  canUpdateStage,
+  canChangeStatus,
   whoCan,
   lockReason,
   needsFor,
@@ -102,14 +102,11 @@ export function NextStep({
   const { role, user } = useAuth();
   const level = role?.level ?? 'team';
   const uid = user?.id ?? '';
-  const mayUpdate = canUpdateStage(c, s, uid, level);
-  // The stage's own people: those assigned, then the content manager.
-  const people = [...new Set([...s.assigneeIds, c.managerId].filter(Boolean))]
-    .map((id) => ({
-      id,
-      name: members.find((m) => m.id === id)?.name ?? '',
-      tag: s.assigneeIds.includes(id) ? 'Assigned' : 'Content manager',
-    }))
+  const mayUpdate = canChangeStatus(c, uid, level);
+  // Who changes the status: the content manager chosen for this content (plus Team Lead and Admin).
+  const people = [c.managerId]
+    .filter(Boolean)
+    .map((id) => ({ id, name: members.find((m) => m.id === id)?.name ?? '', tag: 'Content manager' }))
     .filter((p) => p.name);
   const [pressing, setPressing] = useState<StageAction | null>(null);
   const actions = actionsFor(s, level);
@@ -136,38 +133,46 @@ export function NextStep({
             <RefreshCw className="size-3.5" />
             Change status
           </div>
-          <Select
-            value=""
-            disabled={!edit || !mayUpdate || actions.length === 0}
-            onChange={(e) => {
-              const a = actions.find((x) => x.id === e.target.value);
-              if (a) setPressing(a);
-            }}
-          >
-            <option value="">{s.status} (current)</option>
-            {actions.map((a) => {
-              const blocked = !!actionBlocker(c, s, a, level, uid) || (!!lock && level !== 'admin');
-              return (
-                <option key={a.id} value={a.id} disabled={blocked}>
-                  {a.back ? '↩ ' : '→ '}
-                  {a.to} · {a.label}
-                  {blocked ? ' (not yet)' : ''}
-                </option>
-              );
-            })}
-          </Select>
+          {mayUpdate ? (
+            <Select
+              value=""
+              disabled={!edit || actions.length === 0}
+              onChange={(e) => {
+                const a = actions.find((x) => x.id === e.target.value);
+                if (a) setPressing(a);
+              }}
+            >
+              <option value="">{s.status} (current)</option>
+              {actions.map((a) => {
+                const blocked = !!actionBlocker(c, s, a, level, uid) || (!!lock && level !== 'admin');
+                return (
+                  <option key={a.id} value={a.id} disabled={blocked}>
+                    {a.back ? '↩ ' : '→ '}
+                    {a.to} · {a.label}
+                    {blocked ? ' (not yet)' : ''}
+                  </option>
+                );
+              })}
+            </Select>
+          ) : (
+            <div className="flex h-10 items-center gap-2 rounded-lg border border-border bg-muted px-3 text-sm">
+              <Lock className="size-3.5 text-muted-foreground" /> {s.status}
+            </div>
+          )}
           <p className="mt-1.5 text-xs text-muted-foreground">
-            {actions.length === 0
-              ? 'No more steps for this stage.'
-              : edit && !mayUpdate
-                ? 'View only: you are not on this stage.'
+            {!mayUpdate
+              ? s.assigneeIds.includes(uid)
+                ? 'You update your task with the buttons above. The status is changed by the people on the right.'
+                : 'Only the people on the right can change the status.'
+              : actions.length === 0
+                ? 'No more steps for this stage.'
                 : 'Pick the next step. You will be asked to confirm.'}
           </p>
         </div>
         <div className="md:border-l md:border-border md:pl-4">
           <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
             <UserCheck className="size-3.5" />
-            Who can update this step
+            Who can change the status
           </div>
           <div className="flex flex-wrap gap-2">
             {!leadOnly &&
@@ -214,6 +219,7 @@ export function NextStep({
 
       {/* What must be filled in before the next step can be chosen in the Status dropdown. */}
       {edit &&
+        mayUpdate &&
         forward
           .filter((a) => needsFor(c, s, a).length > 0)
           .map((a) => (

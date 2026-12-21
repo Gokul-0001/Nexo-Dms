@@ -5,7 +5,7 @@ import { useAuth } from '@/shared/hooks/auth';
 import { Avatar, Icon, IconTile } from '@/shared/ui';
 import { cn } from '@/shared/lib/cn';
 import type { NavItem } from '@/shared/types';
-import { financeNav, mainNav, services, systemNav, teamNav } from '../navigation';
+import { financeNav, leadsNav, mainNav, payrollNav, services, systemNav, teamNav } from '../navigation';
 
 const Group = ({ title }: { title: string }) => (
   <div className="px-3 pt-4 pb-1.5 text-xs font-semibold tracking-wider text-muted-foreground uppercase">{title}</div>
@@ -66,6 +66,7 @@ export function Sidebar({ open, onNavigate }: { open: boolean; onNavigate: () =>
       </div>
       <nav className="flex-1 scroll-hover overflow-x-hidden overflow-y-auto px-2 pb-2">
         {mainNav.map(link)}
+        {group('Leads', leadsNav)}
         {services.some((s) => s.items.some((i) => can(i.page))) && <Group title="Services" />}
         {services.map(
           (s) =>
@@ -85,6 +86,7 @@ export function Sidebar({ open, onNavigate }: { open: boolean; onNavigate: () =>
         )}
         {group('Team', teamNav)}
         {group('Finance', financeNav)}
+        {group('Payroll', payrollNav)}
         {group('System', systemNav)}
       </nav>
       <div className="space-y-1.5 border-t border-border p-3">

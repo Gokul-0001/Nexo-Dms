@@ -8,6 +8,7 @@ import { StageAssignModal } from './StageAssignModal';
 import { NextStep, StepBar } from './StageFlow';
 import { StageActivity } from './StageActivity';
 import { StageWork } from './StageWork';
+import { TaskPanel } from './TaskPanel';
 import { STAGE_OWNER, contentTeamIds, isDone, isStarted, lockReason, stepOf } from '@/features/marketing/lib/content';
 import { api } from '@/shared/api/index';
 import { durationText, fmtDT, fmtDate, fmtTime } from '@/shared/lib/dates';
@@ -153,6 +154,7 @@ export function StagesTab({ c, plan, client, members, roles, all, edit, onOpenTe
           </div>
 
           <StepBar s={s} />
+          <TaskPanel c={c} s={s} plan={plan} members={members} edit={edit} />
           <NextStep key={s.key + s.status} c={c} s={s} plan={plan} edit={edit} members={members} />
 
           <div className="mt-4 grid gap-5 lg:grid-cols-2 xl:grid-cols-1 2xl:grid-cols-2">

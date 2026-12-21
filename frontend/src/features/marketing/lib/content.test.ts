@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { STAGE_ACTIONS, STAGE_FLOW, actionBlocker, actionsFor, findAction, lockReason, needsFor, roundsOf, stageKeysFor } from './content';
+import {
+  STAGE_ACTIONS,
+  STAGE_FLOW,
+  actionBlocker,
+  canChangeStatus,
+  onTime,
+  taskStateOf,
+  actionsFor,
+  findAction,
+  lockReason,
+  needsFor,
+  roundsOf,
+  stageKeysFor,
+} from './content';
 import { formatCounter } from './plans';
 import type { Content, MarketingPlan, Stage, StageEvent, StageKey } from '../types';
 
@@ -125,5 +138,29 @@ describe('formatCounter', () => {
     ];
     const k = formatCounter(items, 6);
     expect(k).toMatchObject({ total: 6, planned: 3, approved: 1, scheduled: 1, done: 1 });
+  });
+});
+
+describe('tasks', () => {
+  const at = '2026-12-20T09:00:00.000';
+  it('follow the stage and the worker buttons', () => {
+    expect(taskStateOf(stage('script', 'Not started'))).toBe('todo');
+    expect(taskStateOf(stage('script', 'Writing'))).toBe('working');
+    expect(taskStateOf(stage('script', 'Writing', { task: { state: 'submitted', at, by: 'u' } }))).toBe('submitted');
+    expect(taskStateOf(stage('script', 'Team review'))).toBe('submitted');
+    expect(taskStateOf(stage('script', 'Writing', { task: { state: 'changes', at, by: 'lead', note: 'Shorter' } }))).toBe('changes');
+    expect(taskStateOf(stage('shoot', 'Planning', { task: { state: 'blocked', at, by: 'u', note: 'No camera' } }))).toBe('blocked');
+    expect(taskStateOf(stage('script', 'Completed', { task: { state: 'submitted', at, by: 'u' } }))).toBe('done');
+  });
+  it('only the content manager, Team Lead or Admin change the status; the worker does not', () => {
+    const c = { ...content([stage('script', 'Writing', { assigneeIds: ['writer'] })]), managerId: 'mgr' } as Content;
+    expect(canChangeStatus(c, 'writer', 'team')).toBe(false);
+    expect(canChangeStatus(c, 'mgr', 'team')).toBe(true);
+    expect(canChangeStatus(c, 'x', 'lead')).toBe(true);
+    expect(actionBlocker(c, c.stages[0], findAction('script', 'submit')!, 'team', 'writer')).toMatch(/content manager/);
+  });
+  it('done on or before the deadline is on time', () => {
+    expect(onTime(stage('script', 'Completed', { actualAt: '2026-12-20T09:00' }))).toBe(true);
+    expect(onTime(stage('script', 'Completed', { actualAt: '2026-12-21T09:00' }))).toBe(false);
   });
 });

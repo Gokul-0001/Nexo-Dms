@@ -2,7 +2,8 @@ import { useState, type ReactNode } from 'react';
 import { Check, Copy, ExternalLink, Package, Plus, UserCheck, Video } from 'lucide-react';
 import type { Content, EditWork, FootageType, ScriptWork, ShootCapture, ShootPlan, Stage } from '@/features/marketing/types';
 import type { Client, Member } from '@/shared/types/index';
-import { folderSuggestion } from '@/features/marketing/lib/content';
+import { canChangeStatus, folderSuggestion } from '@/features/marketing/lib/content';
+import { useAuth } from '@/shared/hooks/auth';
 import { api } from '@/shared/api/index';
 import { fmtDT } from '@/shared/lib/dates';
 import { useToast } from '@/shared/hooks/toast';
@@ -627,7 +628,11 @@ function PostingPanel({ c, onOpenPublishing }: { c: Content; onOpenPublishing: (
   );
 }
 
-export function StageWork(props: Common & { all: Content[]; client?: Client; onOpenPublishing: () => void }) {
+export function StageWork(all: Common & { all: Content[]; client?: Client; onOpenPublishing: () => void }) {
+  const { user, role } = useAuth();
+  // Submitted work is locked for the worker until it is sent back (the content manager, Team Lead and Admin can still edit).
+  const locked = all.s.task?.state === 'submitted' && !canChangeStatus(all.c, user?.id ?? '', role?.level ?? 'team');
+  const props = { ...all, edit: all.edit && !locked };
   const { s } = props;
   // Remount per stage so each form starts from that stage's saved values.
   if (s.key === 'script') return <ScriptPanel key={s.key} {...props} />;

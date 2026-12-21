@@ -1,11 +1,28 @@
 import { ActivityEntry, Client, Expense, Invoice, Member, PageKey, Permissions, Role, Settings } from '@/shared/types/index';
-import { Ads, Content, ContentType, Format, MarketingPlan, PaymentKind, Stage, StageEvent, StageKey } from '@/features/marketing/types';
+import {
+  Ads,
+  Content,
+  ContentType,
+  Format,
+  MarketingPlan,
+  PaymentKind,
+  Stage,
+  StageEvent,
+  StageKey,
+  WorkTask,
+} from '@/features/marketing/types';
 import { addHours, toDay, toISO } from '@/shared/lib/dates';
+import type { Meeting, SalesLead } from '@/features/sales/types';
+import { buildSalesSeed } from './seedSales';
+import { buildPayrollSeed } from './seedPayroll';
+import type { PayrollData } from '@/features/payroll/types';
 import { DEFAULT_PILLARS, DONE, STAGE_ACTIONS, STAGE_FLOW, defaultStages } from '@/features/marketing/lib/content';
 
 export const PAGE_KEYS: { key: PageKey; label: string }[] = [
   { key: 'dashboard', label: 'Dashboard' },
   { key: 'clients', label: 'Clients' },
+  { key: 'leads', label: 'Leads · Leads' },
+  { key: 'meetings', label: 'Leads · Meetings & Calls' },
   { key: 'plans', label: 'Marketing · Plans' },
   { key: 'calendar', label: 'Marketing · Calendar' },
   { key: 'content', label: 'Marketing · Content' },
@@ -15,6 +32,8 @@ export const PAGE_KEYS: { key: PageKey; label: string }[] = [
   { key: 'roles', label: 'Team · Roles & Access' },
   { key: 'billing', label: 'Billing' },
   { key: 'expenses', label: 'Expenses' },
+  { key: 'payroll', label: 'Payroll · Payroll' },
+  { key: 'payments', label: 'Payroll · Payment Tracking' },
   { key: 'reports', label: 'Reports' },
   { key: 'activity', label: 'Activity Log' },
   { key: 'settings', label: 'Settings' },
@@ -29,6 +48,14 @@ export const perms = (spec: Partial<Record<PageKey, string>> | 'all'): Permissio
   return out;
 };
 
+/** Sales team: works on leads and meetings only. */
+export const SALES_ROLE = (): Role => ({
+  id: 'r_sales',
+  name: 'Sales Executive',
+  level: 'team',
+  permissions: perms({ dashboard: 'v', leads: 'vce', meetings: 'vce' }),
+});
+
 export interface DB {
   members: Member[];
   roles: Role[];
@@ -36,6 +63,13 @@ export interface DB {
   plans: MarketingPlan[];
   contents: Content[];
   invoices: Invoice[];
+  /** Other work created on the Tasks page. */
+  tasks: WorkTask[];
+  /** Sales leads. Separate from clients. */
+  leads: SalesLead[];
+  meetings: Meeting[];
+  /** Pay rates, pay setup, earnings and payouts for our people. */
+  payroll: PayrollData;
   expenses: Expense[];
   activity: ActivityEntry[];
   settings: Settings;
@@ -89,7 +123,7 @@ export function buildSeed(): DB {
   const D = (n: number) => toDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() + n));
   const T = (n: number, hh: number, mm = 0) => `${D(n)}T${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
 
-  const team = { dashboard: 'v', calendar: 'v', content: 've', tasks: 've' };
+  const team = { dashboard: 'v', calendar: 'v', content: 've', tasks: 'v', meetings: 'v' };
   const roles: Role[] = [
     { id: 'r_admin', name: 'Admin', system: true, level: 'admin', permissions: perms('all') },
     {
@@ -103,7 +137,9 @@ export function buildSeed(): DB {
         calendar: 'vced',
         content: 'vced',
         ads: 'vced',
-        tasks: 've',
+        tasks: 'vced',
+        leads: 'vced',
+        meetings: 'vced',
         members: 'v',
         reports: 'v',
         activity: 'v',
@@ -120,8 +156,19 @@ export function buildSeed(): DB {
       id: 'r_finance',
       name: 'Finance',
       level: 'team',
-      permissions: perms({ dashboard: 'v', clients: 'v', plans: 'v', billing: 'vced', expenses: 'vced', reports: 'v' }),
+      permissions: perms({
+        dashboard: 'v',
+        clients: 'v',
+        plans: 'v',
+        billing: 'vced',
+        expenses: 'vced',
+        reports: 'v',
+        meetings: 'v',
+        payroll: 'vced',
+        payments: 'vced',
+      }),
     },
+    SALES_ROLE(),
   ];
 
   const mem = (id: string, name: string, roleId: string, worksOn: StageKey[], unavailable: string[] = []): Member => ({
@@ -146,6 +193,7 @@ export function buildSeed(): DB {
     mem('m_nisha', 'Nisha', 'r_smm', ['publish']),
     mem('m_arjun', 'Arjun', 'r_ads', []),
     mem('m_priya', 'Priya', 'r_finance', []),
+    mem('m_rahul', 'Rahul', 'r_sales', []),
   ];
   members[0].email = 'admin@nexo.com';
   members[1].email = 'lead@nexo.com';
@@ -659,5 +707,70 @@ export function buildSeed(): DB {
     },
   ];
 
-  return { members, roles, clients, plans, contents, invoices, expenses, activity, settings: defaultSettings(), sessionUserId: null };
+  // Other work, made on the Tasks page.
+  const tasks: WorkTask[] = [
+    {
+      id: 't1',
+      title: 'Collect new logo and brand colours',
+      details: 'Ask Ritika for the logo files (PNG + AI) and the brand colour codes for the new menu designs.',
+      clientId: 'c_bloom',
+      assigneeIds: ['m_nisha'],
+      createdBy: 'm_vikram',
+      createdAt: T(-2, 10),
+      dueAt: T(1, 18),
+      priority: 'High',
+      check: false,
+      state: 'todo',
+      history: [{ at: T(-2, 10), by: 'm_vikram', action: 'Created the task' }],
+    },
+    {
+      id: 't2',
+      title: 'Update the agency portfolio reel',
+      details: 'Add the best 5 clips from December work. Keep it under 45 seconds.',
+      assigneeIds: ['m_sana'],
+      createdBy: 'm_aarav',
+      createdAt: T(-4, 11),
+      dueAt: T(3, 17),
+      priority: 'Normal',
+      check: true,
+      state: 'working',
+      history: [
+        { at: T(-4, 11), by: 'm_aarav', action: 'Created the task' },
+        { at: T(-3, 10), by: 'm_sana', action: 'Started work' },
+      ],
+    },
+    {
+      id: 't3',
+      title: 'Renewal call with Urban Salon',
+      details: 'Plan ends this month. Share results and the renewal offer.',
+      clientId: 'c_urban',
+      assigneeIds: ['m_vikram'],
+      createdBy: 'm_aarav',
+      createdAt: T(-1, 9),
+      dueAt: T(2, 12),
+      priority: 'Urgent',
+      check: false,
+      state: 'todo',
+      history: [{ at: T(-1, 9), by: 'm_aarav', action: 'Created the task' }],
+    },
+  ];
+
+  const { leads, meetings } = buildSalesSeed();
+
+  return {
+    members,
+    roles,
+    clients,
+    plans,
+    contents,
+    invoices,
+    tasks,
+    leads,
+    meetings,
+    payroll: buildPayrollSeed(),
+    expenses,
+    activity,
+    settings: defaultSettings(),
+    sessionUserId: null,
+  };
 }

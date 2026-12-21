@@ -15,3 +15,4 @@ export { FormRow, Filters, Actions, FormSection } from './layout';
 export { Pagination, usePagination } from './pagination';
 export { StatCard, StatGrid } from './stat';
 export { DetailGrid } from './detail';
+export { PeoplePicker, type PickPerson } from './people-picker';

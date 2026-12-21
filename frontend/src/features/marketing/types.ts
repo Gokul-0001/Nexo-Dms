@@ -169,6 +169,20 @@ export interface EditWork {
   sharedWithSmmAt?: string;
 }
 
+/**
+ * The worker's own progress on a stage. The worker updates this with buttons; the stage status itself is changed
+ * only by the content manager, Team Lead or Admin.
+ */
+export interface StageTask {
+  state: 'working' | 'submitted' | 'blocked' | 'changes';
+  /** When this state was set. */
+  at: string;
+  /** Who set it (member id). */
+  by: string;
+  /** Submit note, problem, or the changes asked for. */
+  note?: string;
+}
+
 export interface Stage {
   key: StageKey;
   name: string;
@@ -182,6 +196,8 @@ export interface Stage {
   /** Written reason while the stage is past its deadline. */
   delayReason?: string;
   history: StageEvent[];
+  /** What the person doing the work has done on their task (start, submit, problem). Not the stage status. */
+  task?: StageTask;
   script?: ScriptWork;
   plan?: ShootPlan;
   capture?: ShootCapture;
@@ -286,4 +302,32 @@ export interface Content {
   publish: Publish;
   ads: Ads;
   createdAt: string;
+}
+
+/**
+ * Other work: a task created by hand and given to people, separate from the content stages.
+ * It can be for a client (e.g. "Collect logo files from Bloom Cafe") or general (e.g. "Update the portfolio").
+ */
+export type WorkTaskState = 'todo' | 'working' | 'submitted' | 'changes' | 'blocked' | 'done';
+export type WorkPriority = 'Low' | 'Normal' | 'High' | 'Urgent';
+
+export interface WorkTask {
+  id: string;
+  title: string;
+  details: string;
+  /** Empty for general work not tied to a client. */
+  clientId?: string;
+  assigneeIds: string[];
+  createdBy: string;
+  createdAt: string;
+  /** Deadline. */
+  dueAt: string;
+  priority: WorkPriority;
+  /** The person who created it (or a Team Lead) checks the work before it counts as done. */
+  check: boolean;
+  state: WorkTaskState;
+  /** Reason for the last change: changes asked, problem reported, or the submit note. */
+  note?: string;
+  doneAt?: string;
+  history: { at: string; by: string; action: string; note?: string }[];
 }

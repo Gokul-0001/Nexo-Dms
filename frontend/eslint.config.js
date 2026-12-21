@@ -5,7 +5,7 @@ import reactRefresh from 'eslint-plugin-react-refresh';
 import tseslint from 'typescript-eslint';
 
 // Folders that must not import from each other (see README "Rules").
-const featureNames = ['marketing', 'clients', 'team', 'finance', 'reports', 'activity', 'settings', 'dashboard', 'auth'];
+const featureNames = ['marketing', 'sales', 'payroll', 'clients', 'team', 'finance', 'reports', 'activity', 'settings', 'dashboard', 'auth'];
 const featureBoundary = (own) => ({
   files: [`src/features/${own}/**/*.{ts,tsx}`],
   rules: {

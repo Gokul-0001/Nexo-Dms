@@ -137,6 +137,13 @@ function Entry({ h, who, showStage, now }: { h: Row; who: string; showStage: boo
         <b>{who}</b> {h.action ? <span className={h.back ? 'text-warning' : ''}>· {h.action}</span> : 'changed the status'}
       </>
     );
+  // Task updates (submitted, problem, changes asked) carry an action name; plain notes show their text.
+  else if (h.type === 'Note' && h.action)
+    title = (
+      <>
+        <b>{who}</b> <span className={h.back ? 'text-warning' : ''}>· {h.action}</span>
+      </>
+    );
   else if (h.type === 'Note') title = <span>{h.reason}</span>;
   else if (h.type === 'Postponed')
     title = (
@@ -189,12 +196,12 @@ function Entry({ h, who, showStage, now }: { h: Row; who: string; showStage: boo
           <b>{fmtDT(h.to)}</b>
         </div>
       )}
-      {h.reason && h.type !== 'Note' && (
+      {h.reason && (h.type !== 'Note' || !!h.action) && (
         <div className="mt-1.5 rounded-lg border-l-2 border-warning bg-muted px-2.5 py-1.5 text-xs">{h.reason}</div>
       )}
       <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
         <span>
-          {h.type === 'Note' ? `${who} · ` : ''}
+          {h.type === 'Note' && !h.action ? `${who} · ` : ''}
           {ago(h.at, now)}
         </span>
         {h.override && <Badge tone="danger">Admin override</Badge>}

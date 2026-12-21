@@ -15,7 +15,13 @@ import {
   Stage,
   StageEvent,
   StageKey,
+  WorkTask,
 } from '@/features/marketing/types';
+import type { LeadStatus, Meeting, MeetingStatus, SalesLead } from '@/features/sales/types';
+import type { Earning, PayProfile, PayRate, PayrollData, Payout } from '@/features/payroll/types';
+
+export type TaskAct = 'start' | 'submit' | 'problem' | 'solved' | 'changes';
+export type WorkAct = TaskAct | 'approve' | 'reopen';
 
 export interface ContentFilter {
   clientId?: string;
@@ -83,6 +89,64 @@ export interface Api {
    * reason; `override` lets an Admin start a locked stage (with a reason).
    */
   stageAction(contentId: string, key: StageKey, actionId: string, input?: { reason?: string; override?: boolean }): Promise<Content>;
+  /**
+   * The worker's task buttons. start: begin the work (moves the stage to its working step). submit: hand the work to
+   * the Team Lead (locks it until reviewed). problem / solved: report or clear a problem. changes: the content manager,
+   * Team Lead or Admin sends submitted work back. Reasons are required for problem and changes.
+   */
+  taskAction(contentId: string, key: StageKey, act: TaskAct, note?: string): Promise<Content>;
+
+  // Other work: tasks created by hand (Tasks page). Creating and assigning needs Tasks · Create in Roles & Access.
+  listWorkTasks(): Promise<WorkTask[]>;
+  /** Create (Tasks · Create) or edit (the creator, or Tasks · Edit) a task. */
+  saveWorkTask(t: Partial<WorkTask> & { title: string }): Promise<WorkTask>;
+  /**
+   * start / submit / problem / solved: the people assigned. Submit finishes it straight away unless it needs checking.
+   * approve / changes / reopen: the creator, Team Lead, Admin or anyone with Tasks · Edit.
+   */
+  workTaskAction(id: string, act: WorkAct, note?: string): Promise<WorkTask>;
+  /** Tasks · Delete, or the creator while nobody has started it. */
+  deleteWorkTask(id: string): Promise<void>;
+
+  // Sales: leads and meetings. A converted lead stays here; clients are created separately on the Clients page.
+  /** Everyone with Leads · View sees all leads. */
+  listSalesLeads(): Promise<SalesLead[]>;
+  /** Create (Leads · Create) or edit (Leads · Edit). Phone must be new. */
+  saveSalesLead(l: Partial<SalesLead> & { name: string }): Promise<SalesLead>;
+  /** Leads · Edit: change status (Lost needs a reason), add a note or call, set the next follow-up day. */
+  updateSalesLead(
+    id: string,
+    u: { status?: LeadStatus; reason?: string; note?: string; kind?: 'note' | 'call'; nextFollowUp?: string },
+  ): Promise<SalesLead>;
+  /** Leads · Delete. */
+  deleteSalesLead(id: string): Promise<void>;
+  /** Team Lead and Admin see all; others see meetings they created or take part in. */
+  listMeetings(): Promise<Meeting[]>;
+  /** Create (Meetings · Create) or edit (its creator, Team Lead, Admin or Meetings · Edit). */
+  saveMeeting(m: Partial<Meeting> & { title: string }): Promise<Meeting>;
+  /** Mark Completed, Missed or Cancelled (a reason is needed to cancel), or back to Scheduled. */
+  setMeetingStatus(id: string, status: MeetingStatus, outcome?: string): Promise<Meeting>;
+  /** Its creator or Meetings · Delete. */
+  deleteMeeting(id: string): Promise<void>;
+
+  // Payroll: rate card, how each person is paid, what they earned and what we paid.
+  /** Payroll · View or Payment Tracking · View. */
+  getPayroll(): Promise<PayrollData>;
+  /** Payroll · Edit. */
+  savePayRate(r: Partial<PayRate> & { name: string }): Promise<PayRate>;
+  deletePayRate(id: string): Promise<void>;
+  /** Payroll · Edit: pay type, salary and rates for one person. */
+  savePayProfile(p: PayProfile): Promise<PayProfile>;
+  /** Payroll · Create (new) or Edit. Work amounts must sit inside the rate's range. */
+  saveEarning(e: Partial<Earning> & { memberId: string }): Promise<Earning>;
+  /** Payroll · Delete. */
+  deleteEarning(id: string): Promise<void>;
+  /** Adds the monthly salary line for everyone on a salary who does not have one for that month. Returns how many were added. */
+  addMonthlySalaries(month: string): Promise<number>;
+  /** Payment Tracking · Create: a payment or an advance. */
+  savePayout(p: Partial<Payout> & { memberId: string; amount: number }): Promise<Payout>;
+  /** Payment Tracking · Delete. */
+  deletePayout(id: string): Promise<void>;
   /** Editing/design: add an edited file link as a new version (versions are never overwritten). */
   addEditVersion(contentId: string, key: StageKey, v: { link: string; notes: string }): Promise<Content>;
   updatePublish(contentId: string, patch: Partial<Publish>, change?: { to: string; reason: string }): Promise<Content>;

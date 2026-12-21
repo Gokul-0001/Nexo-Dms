@@ -1,172 +1,311 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CalendarClock, Camera, FileText, Lock, Palette, Scissors, Search, Send, X, type LucideIcon } from 'lucide-react';
-import type { Content, Stage, StageKey } from '@/features/marketing/types';
-import { DONE, NOT_STARTED, STAGE_ACTIONS, isDone, lockReason, stepOf } from '@/features/marketing/lib/content';
+import {
+  Building2,
+  CalendarClock,
+  Camera,
+  ClipboardList,
+  FileText,
+  Flag,
+  Globe,
+  Lock,
+  Palette,
+  Plus,
+  Scissors,
+  Search,
+  Send,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
+import type { StageKey, WorkPriority, WorkTask } from '@/features/marketing/types';
+import {
+  NOT_STARTED,
+  STAGE_FLOW,
+  canChangeStatus,
+  lockReason,
+  onTime,
+  stepOf,
+  taskStateOf,
+  waitingOn,
+  type TaskState,
+} from '@/features/marketing/lib/content';
 import { isStageLate, stageDelay } from '@/features/marketing/lib/delay';
 import { planLabel } from '@/features/marketing/lib/plans';
+import { PRIORITIES, PRIORITY_TONE, canCheckWork, workLate, workOnTime } from '@/features/marketing/lib/workTasks';
 import { STAGE_OPTS } from '@/features/marketing/constants';
+import { WorkTaskForm } from '@/features/marketing/components/tasks/WorkTaskForm';
+import { WorkTaskView } from '@/features/marketing/components/tasks/WorkTaskView';
+import { api } from '@/shared/api/index';
 import { addDays, durationText, fmtDT, fmtDate, today } from '@/shared/lib/dates';
 import { useAll } from '@/shared/hooks/useAll';
 import { useAuth } from '@/shared/hooks/auth';
+import { useQuery } from '@/shared/hooks/useQuery';
 import { cn } from '@/shared/lib/cn';
-import { Avatar, Badge, Button, Card, Filters, Input, PageHead, Segmented, Select, StatCard, StatGrid, Tag } from '@/shared/ui';
+import { Avatar, Badge, Button, Card, Filters, Input, PageHead, Segmented, Select, StatCard, StatGrid } from '@/shared/ui';
 
-type Task = { c: Content; s: Stage; locked: string | null; late: boolean; group: Group };
 /** Deadline group, used for the counts at the top. */
 type Group = 'overdue' | 'today' | 'week' | 'later' | 'waiting' | 'done';
-type Col = 'todo' | 'doing' | 'review' | 'done';
+type Col = 'todo' | 'working' | 'changes' | 'submitted' | 'done';
 
-/** Board columns. Each stage step falls in one of them. */
+/**
+ * One card on the board. Two kinds: a content stage given to someone (Script, Shoot…), or other work
+ * added on this page (a task, for a client or general).
+ */
+type Item = {
+  id: string;
+  kind: 'content' | 'work';
+  title: string;
+  label: string;
+  icon: LucideIcon;
+  clientId?: string;
+  code?: string;
+  planId?: string;
+  stageKey?: StageKey;
+  assigneeIds: string[];
+  due: string;
+  doneAt?: string;
+  state: TaskState;
+  late: boolean;
+  lateBy: number;
+  onTime: boolean;
+  locked: string | null;
+  note?: string;
+  next: string;
+  priority?: WorkPriority;
+  step?: { no: number; total: number; status: string };
+  group: Group;
+  /** Waiting for the signed-in person to check it (approve / send back) or to solve a problem. */
+  toCheck: boolean;
+  mine: boolean;
+  contentId?: string;
+};
+
 const COLS: { id: Col; title: string; hint: string; dot: string }[] = [
-  { id: 'todo', title: 'To do', hint: 'Not started yet', dot: 'bg-muted-foreground' },
-  { id: 'doing', title: 'In progress', hint: 'Being worked on', dot: 'bg-primary' },
-  { id: 'review', title: 'In review', hint: 'Waiting for team or client approval', dot: 'bg-warning' },
-  { id: 'done', title: 'Completed', hint: 'Finished in the chosen month', dot: 'bg-success' },
+  { id: 'todo', title: 'To do', hint: 'Not started. Locked ones are waiting', dot: 'bg-muted-foreground' },
+  { id: 'working', title: 'Working', hint: 'Being worked on', dot: 'bg-primary' },
+  { id: 'changes', title: 'Changes requested', hint: 'Sent back with a reason', dot: 'bg-danger' },
+  { id: 'submitted', title: 'Submitted', hint: 'Waiting to be checked', dot: 'bg-warning' },
+  { id: 'done', title: 'Done', hint: 'Finished in the chosen month', dot: 'bg-success' },
 ];
-const colOf = (s: Stage): Col =>
-  isDone(s)
-    ? 'done'
-    : s.status === NOT_STARTED
-      ? 'todo'
-      : ['Team review', 'Client review', 'Files uploaded'].includes(s.status)
-        ? 'review'
-        : 'doing';
+// A reported problem stays in Working, marked in red.
+const colOf = (st: TaskState): Col => (st === 'blocked' ? 'working' : st);
 
 const STAGE_ICON: Record<StageKey, LucideIcon> = { script: FileText, shoot: Camera, edit: Scissors, design: Palette, publish: Send };
 
-/** Steps where the Team Lead must act (approve / check), not the person assigned. */
-const REVIEW_STEPS = ['Team review', 'Files uploaded'];
-
-/** What happens next on a stage, as a short line: "Next: Send for team review". */
-const nextUp = (s: Stage) => {
-  if (s.status === DONE || s.status === 'Skipped') return '';
-  const a = STAGE_ACTIONS[s.key].find((x) => x.from === s.status && !x.back);
-  if (!a) return '';
-  return REVIEW_STEPS.includes(s.status) ? `Waiting for Team Lead: ${a.label}` : `Next: ${a.label}`;
-};
+/** Build the board's cards from content stages and other work, for the signed-in person. */
+function buildItems(input: {
+  contents: ReturnType<typeof useAll>['contents'];
+  plans: ReturnType<typeof useAll>['plans'];
+  work: WorkTask[];
+  me: string;
+  level: 'admin' | 'lead' | 'team';
+  canEditTasks: boolean;
+  nameOf: (id: string) => string;
+  now: number;
+}): Item[] {
+  const { contents, plans, work, me, level, canEditTasks, nameOf, now } = input;
+  const t = today();
+  const weekEnd = addDays(t, 7);
+  const groupOf = (done: boolean, locked: boolean, late: boolean, due: string): Group => {
+    const day = due.slice(0, 10);
+    return done ? 'done' : locked ? 'waiting' : late ? 'overdue' : day <= t ? 'today' : day <= weekEnd ? 'week' : 'later';
+  };
+  const list: Item[] = [];
+  // Content stages given to people.
+  for (const c of contents)
+    for (const s of c.stages) {
+      if (s.status === 'Skipped') continue;
+      const locked =
+        s.status === NOT_STARTED
+          ? lockReason(
+              c,
+              s,
+              plans.find((p) => p.id === c.planId),
+            )
+          : null;
+      const state = taskStateOf(s);
+      const late = isStageLate(s, now);
+      const mine = s.assigneeIds.includes(me);
+      const boss = canChangeStatus(c, me, level);
+      list.push({
+        id: c.id + s.key,
+        kind: 'content',
+        title: c.name,
+        label: s.name,
+        icon: STAGE_ICON[s.key],
+        clientId: c.clientId,
+        code: c.code,
+        planId: c.planId,
+        stageKey: s.key,
+        assigneeIds: s.assigneeIds,
+        due: s.plannedAt,
+        doneAt: s.actualAt,
+        state,
+        late,
+        lateBy: late ? stageDelay(s, now) : 0,
+        onTime: onTime(s),
+        locked,
+        note: (state === 'changes' || state === 'blocked') && s.task?.note ? s.task.note : undefined,
+        next:
+          state === 'todo'
+            ? 'Next: Start work'
+            : state === 'working'
+              ? 'Next: Submit to Team Lead'
+              : state === 'submitted'
+                ? waitingOn(s)
+                : '',
+        step: { ...stepOf(s), status: s.status },
+        group: groupOf(state === 'done', !!locked, late, s.plannedAt),
+        toCheck:
+          !mine && boss && ((state === 'submitted' && s.status !== 'Client review' && s.status !== 'Scheduled') || state === 'blocked'),
+        mine,
+        contentId: c.id,
+      });
+    }
+  // Other work added on this page.
+  for (const w of work) {
+    const late = workLate(w, now);
+    const mine = w.assigneeIds.includes(me);
+    const boss = canCheckWork(w, me, level, canEditTasks);
+    list.push({
+      id: w.id,
+      kind: 'work',
+      title: w.title,
+      label: 'Task',
+      icon: ClipboardList,
+      clientId: w.clientId,
+      assigneeIds: w.assigneeIds,
+      due: w.dueAt,
+      doneAt: w.doneAt,
+      state: w.state,
+      late,
+      lateBy: late ? now - new Date(w.dueAt).getTime() : 0,
+      onTime: workOnTime(w),
+      locked: null,
+      note: (w.state === 'changes' || w.state === 'blocked') && w.note ? w.note : undefined,
+      next:
+        w.state === 'todo'
+          ? 'Next: Start work'
+          : w.state === 'working'
+            ? w.check
+              ? 'Next: Submit for checking'
+              : 'Next: Mark done'
+            : w.state === 'submitted'
+              ? `Waiting for ${nameOf(w.createdBy)} to check`
+              : '',
+      priority: w.priority,
+      group: groupOf(w.state === 'done', false, late, w.dueAt),
+      toCheck: !mine && boss && (w.state === 'submitted' || w.state === 'blocked'),
+      mine,
+    });
+  }
+  return list.sort((a, b) => a.due.localeCompare(b.due));
+}
 
 export function TasksPage() {
   const { contents, clients, plans, members } = useAll();
-  const { user, role } = useAuth();
+  const work = useQuery(() => api.listWorkTasks());
+  const { user, role, can } = useAuth();
   const nav = useNavigate();
-  const isLead = role?.level === 'admin' || role?.level === 'lead';
+  const level = role?.level ?? 'team';
+  const isLead = level === 'admin' || level === 'lead';
   const [view, setView] = useState<'mine' | 'all'>('mine');
   const [month, setMonth] = useState(today().slice(0, 7));
+  const [kind, setKind] = useState<'' | 'content' | 'work'>('');
   const [clientId, setClientId] = useState('');
   const [planId, setPlanId] = useState('');
   const [personId, setPersonId] = useState('');
   const [stageKey, setStageKey] = useState('');
+  const [priority, setPriority] = useState('');
   const [q, setQ] = useState('');
+  const [adding, setAdding] = useState(false);
+  const [openId, setOpenId] = useState('');
+  const [now] = useState(() => Date.now());
 
   const me = user?.id ?? '';
-  const t = today();
-  const weekEnd = addDays(t, 7);
   const all = view === 'all' && isLead;
+  const canEditTasks = can('tasks', 'edit');
   const nameOf = (id: string) => members.find((m) => m.id === id)?.name ?? 'Unknown';
-  const clientOf = (id: string) => clients.find((x) => x.id === id)?.businessName ?? '';
+  const clientOf = (id?: string) => clients.find((x) => x.id === id);
 
-  // Every stage of every content is a task; skipped ones are not.
-  const tasks = useMemo(() => {
-    const list: Task[] = [];
-    for (const c of contents)
-      for (const s of c.stages) {
-        if (s.status === 'Skipped') continue;
-        const locked =
-          s.status === NOT_STARTED
-            ? lockReason(
-                c,
-                s,
-                plans.find((p) => p.id === c.planId),
-              )
-            : null;
-        const late = isStageLate(s);
-        const day = s.plannedAt.slice(0, 10);
-        const group: Group = isDone(s)
-          ? 'done'
-          : locked
-            ? 'waiting'
-            : late
-              ? 'overdue'
-              : day <= t
-                ? 'today'
-                : day <= weekEnd
-                  ? 'week'
-                  : 'later';
-        list.push({ c, s, locked, late, group });
-      }
-    return list.sort((a, b) => a.s.plannedAt.localeCompare(b.s.plannedAt));
-  }, [contents, plans, t, weekEnd]);
+  const items = useMemo(
+    () => buildItems({ contents, plans, work: work.data ?? [], me, level, canEditTasks, nameOf, now }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [contents, plans, work.data, me, level, canEditTasks, members, now],
+  );
 
-  const matches = (x: Task) => {
-    const { c, s } = x;
-    if (clientId && c.clientId !== clientId) return false;
-    if (planId && c.planId !== planId) return false;
-    if (stageKey && s.key !== stageKey) return false;
-    if (all && personId && (personId === 'none' ? s.assigneeIds.length > 0 : !s.assigneeIds.includes(personId))) return false;
+  const matches = (x: Item, ignorePerson = false) => {
+    if (kind && x.kind !== kind) return false;
+    if (clientId && (clientId === 'none' ? !!x.clientId : x.clientId !== clientId)) return false;
+    if (planId && x.planId !== planId) return false;
+    if (stageKey && x.stageKey !== stageKey) return false;
+    if (priority && x.priority !== priority) return false;
+    if (!ignorePerson && all && personId && (personId === 'none' ? x.assigneeIds.length > 0 : !x.assigneeIds.includes(personId)))
+      return false;
     // Month: by deadline, or by finish date for completed work. Open overdue work carries over from earlier months.
-    const when = (x.group === 'done' ? (s.actualAt ?? s.plannedAt) : s.plannedAt).slice(0, 7);
+    const when = (x.group === 'done' ? (x.doneAt ?? x.due) : x.due).slice(0, 7);
     if (month && when !== month && !(x.group === 'overdue' && when < month)) return false;
-    const text = `${c.code} ${c.name} ${clientOf(c.clientId)} ${s.name}`.toLowerCase();
+    const text = `${x.code ?? ''} ${x.title} ${clientOf(x.clientId)?.businessName ?? 'general'} ${x.label}`.toLowerCase();
     return !q || text.includes(q.toLowerCase());
   };
 
-  const mine = (x: Task) => x.s.assigneeIds.includes(me);
-  // In My tasks a Team Lead also gets everything waiting for their review.
-  const forMe = (x: Task) => mine(x) || (isLead && !isDone(x.s) && REVIEW_STEPS.includes(x.s.status));
-  const shown = tasks.filter((x) => (all ? true : forMe(x)) && matches(x));
-  // Overdue cards first, then by deadline (completed: latest first).
+  const shown = items.filter((x) => (all ? true : x.mine || x.toCheck) && matches(x));
+  // To check first, then late, then by deadline (done: latest first).
   const column = (id: Col) =>
     shown
-      .filter((x) => colOf(x.s) === id)
+      .filter((x) => colOf(x.state) === id)
       .sort((a, b) =>
         id === 'done'
-          ? (b.s.actualAt ?? '').localeCompare(a.s.actualAt ?? '')
-          : Number(b.late) - Number(a.late) || a.s.plannedAt.localeCompare(b.s.plannedAt),
+          ? (b.doneAt ?? '').localeCompare(a.doneAt ?? '')
+          : Number(b.toCheck) - Number(a.toCheck) || Number(b.late) - Number(a.late) || a.due.localeCompare(b.due),
       );
 
-  const open = shown.filter((x) => !isDone(x.s));
+  const open = shown.filter((x) => x.state !== 'done');
+  const done = shown.filter((x) => x.state === 'done');
+  const checker = isLead || contents.some((c) => c.managerId === me) || (work.data ?? []).some((w) => w.createdBy === me);
   const stats = {
     open: open.length,
     overdue: open.filter((x) => x.group === 'overdue').length,
-    week: open.filter((x) => x.group === 'today' || x.group === 'week').length,
-    done: shown.filter((x) => x.group === 'done').length,
+    changes: open.filter((x) => x.state === 'changes').length,
+    check: shown.filter((x) => x.toCheck).length,
+    done: done.length,
+    onTime: done.filter((x) => x.onTime).length,
   };
 
-  // Workload per person (All tasks): open and overdue counts, plus unassigned work.
-  const load = useMemo(() => {
-    const base = tasks.filter((x) => !isDone(x.s) && matches({ ...x }) && x.group !== 'waiting');
-    const rows = members
+  // Workload per person (All tasks): open and late counts, plus unassigned work.
+  const base = items.filter((x) => x.state !== 'done' && x.group !== 'waiting' && matches(x, true));
+  const load = {
+    rows: members
       .filter((m) => m.active !== false)
       .map((m) => ({
         m,
-        open: base.filter((x) => x.s.assigneeIds.includes(m.id)).length,
-        late: base.filter((x) => x.s.assigneeIds.includes(m.id) && x.group === 'overdue').length,
+        open: base.filter((x) => x.assigneeIds.includes(m.id)).length,
+        late: base.filter((x) => x.assigneeIds.includes(m.id) && x.group === 'overdue').length,
       }))
       .filter((r) => r.open > 0)
-      .sort((a, b) => b.late - a.late || b.open - a.open);
-    return { rows, unassigned: base.filter((x) => x.s.assigneeIds.length === 0).length };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tasks, members, month, clientId, planId, stageKey, q]);
+      .sort((a, b) => b.late - a.late || b.open - a.open),
+    unassigned: base.filter((x) => x.assigneeIds.length === 0).length,
+  };
 
-  const clientPlans = plans.filter((p) => !clientId || p.clientId === clientId);
-  const go = (x: Task) => nav(`/marketing/content/${x.c.id}?tab=stages&stage=${x.s.key}`);
-  const filtered = !!(clientId || planId || stageKey || q || (all && personId));
+  const clientPlans = plans.filter((p) => !clientId || clientId === 'none' || p.clientId === clientId);
+  const go = (x: Item) => (x.kind === 'work' ? setOpenId(x.id) : nav(`/marketing/content/${x.contentId}?tab=stages&stage=${x.stageKey}`));
+  const filtered = !!(kind || clientId || planId || stageKey || priority || q || (all && personId));
   const clear = () => {
+    setKind('');
     setClientId('');
     setPlanId('');
     setStageKey('');
+    setPriority('');
     setQ('');
     setPersonId('');
   };
+  const opened = (work.data ?? []).find((w) => w.id === openId);
 
   return (
     <div>
       <PageHead
         title="Tasks"
-        sub={
-          all ? 'All work across the team, by deadline.' : 'Work assigned to you, earliest deadline first. Click a task to open its stage.'
-        }
+        sub={all ? 'All work across the team, by deadline.' : 'Your work and anything waiting for you to check. Click a card to open it.'}
       >
         {isLead && (
           <Segmented
@@ -178,13 +317,34 @@ export function TasksPage() {
             ]}
           />
         )}
+        {can('tasks', 'create') && (
+          <Button onClick={() => setAdding(true)}>
+            <Plus className="size-4" /> Add task
+          </Button>
+        )}
       </PageHead>
 
       <StatGrid>
         <StatCard icon="tasks" label="Open tasks" value={stats.open} />
         <StatCard icon="alert" label="Overdue" value={stats.overdue} tone={stats.overdue ? 'danger' : 'default'} />
-        <StatCard icon="clock" label="Due in the next 7 days" value={stats.week} />
-        <StatCard icon="check" label={month ? 'Completed in this month' : 'Completed'} value={stats.done} tone="success" />
+        {checker && !all ? (
+          <StatCard
+            icon="check"
+            label="To check"
+            value={stats.check}
+            tone={stats.check ? 'warning' : 'default'}
+            hint="submitted work and problems"
+          />
+        ) : (
+          <StatCard icon="edit" label="Changes requested" value={stats.changes} tone={stats.changes ? 'danger' : 'default'} />
+        )}
+        <StatCard
+          icon="check"
+          label={month ? 'Done in this month' : 'Done'}
+          value={stats.done}
+          tone="success"
+          hint={stats.done ? `${stats.onTime} on time · ${stats.done - stats.onTime} late` : undefined}
+        />
       </StatGrid>
 
       {all && (load.rows.length > 0 || load.unassigned > 0) && (
@@ -222,13 +382,29 @@ export function TasksPage() {
         </Card>
       )}
 
-      {/* Filters and the board sit on one white card, like the Plans page. */}
       <Card>
         <Filters className="items-center">
-          <div className="relative !min-w-[240px] flex-1">
+          <div className="relative !min-w-[220px] flex-1">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input className="w-full pl-8" placeholder="Search content, client or stage" value={q} onChange={(e) => setQ(e.target.value)} />
+            <Input className="w-full pl-8" placeholder="Search task, content or client" value={q} onChange={(e) => setQ(e.target.value)} />
           </div>
+          <Select
+            className="!w-[150px]"
+            value={kind}
+            onChange={(e) => {
+              const k = e.target.value as typeof kind;
+              setKind(k);
+              if (k === 'work') {
+                setPlanId('');
+                setStageKey('');
+              }
+              if (k === 'content') setPriority('');
+            }}
+          >
+            <option value="">All work</option>
+            <option value="content">Content stages</option>
+            <option value="work">Other tasks</option>
+          </Select>
           <Select
             className="!w-[160px]"
             value={clientId}
@@ -238,31 +414,44 @@ export function TasksPage() {
             }}
           >
             <option value="">All clients</option>
+            {kind !== 'content' && <option value="none">General (no client)</option>}
             {clients.map((c) => (
               <option key={c.id} value={c.id}>
                 {c.businessName}
               </option>
             ))}
           </Select>
-          <Select className="!w-[200px]" value={planId} onChange={(e) => setPlanId(e.target.value)}>
-            <option value="">All plans</option>
-            {clientPlans.map((p) => (
-              <option key={p.id} value={p.id}>
-                {clientId ? '' : `${clientOf(p.clientId)} · `}
-                {planLabel(p)} · {fmtDate(p.startDate)}
-              </option>
-            ))}
-          </Select>
-          <Select className="!w-[150px]" value={stageKey} onChange={(e) => setStageKey(e.target.value)}>
-            <option value="">All stages</option>
-            {STAGE_OPTS.map(([k, l]) => (
-              <option key={k} value={k}>
-                {l}
-              </option>
-            ))}
-          </Select>
+          {kind !== 'work' && (
+            <>
+              <Select className="!w-[190px]" value={planId} onChange={(e) => setPlanId(e.target.value)}>
+                <option value="">All plans</option>
+                {clientPlans.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {clientId && clientId !== 'none' ? '' : `${clientOf(p.clientId)?.businessName} · `}
+                    {planLabel(p)} · {fmtDate(p.startDate)}
+                  </option>
+                ))}
+              </Select>
+              <Select className="!w-[140px]" value={stageKey} onChange={(e) => setStageKey(e.target.value)}>
+                <option value="">All stages</option>
+                {STAGE_OPTS.map(([k, l]) => (
+                  <option key={k} value={k}>
+                    {l}
+                  </option>
+                ))}
+              </Select>
+            </>
+          )}
+          {kind !== 'content' && (
+            <Select className="!w-[140px]" value={priority} onChange={(e) => setPriority(e.target.value)}>
+              <option value="">Any priority</option>
+              {PRIORITIES.map((p) => (
+                <option key={p}>{p}</option>
+              ))}
+            </Select>
+          )}
           {all && (
-            <Select className="!w-[150px]" value={personId} onChange={(e) => setPersonId(e.target.value)}>
+            <Select className="!w-[140px]" value={personId} onChange={(e) => setPersonId(e.target.value)}>
               <option value="">Everyone</option>
               <option value="none">Not assigned</option>
               {members.map((m) => (
@@ -272,7 +461,7 @@ export function TasksPage() {
               ))}
             </Select>
           )}
-          <Input type="month" value={month} onChange={(e) => setMonth(e.target.value)} className="!w-[170px]" title="Month" />
+          <Input type="month" value={month} onChange={(e) => setMonth(e.target.value)} className="!w-[165px]" title="Month" />
           {filtered && (
             <Button variant="ghost" size="sm" className="!min-w-0" onClick={clear}>
               <X className="size-4" /> Clear
@@ -280,12 +469,12 @@ export function TasksPage() {
           )}
         </Filters>
 
-        {/* Kanban board: one column per progress state. Click a card to open its stage. */}
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        {/* Kanban board: one column per task state. Click a card to open it. */}
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
           {COLS.map((col) => {
             const list = column(col.id);
             return (
-              <section key={col.id} className="flex min-h-[200px] flex-col rounded-[14px] border border-border bg-muted/70">
+              <section key={col.id} className="flex min-h-[420px] flex-col rounded-[14px] border border-border bg-muted/70">
                 <header className="border-b border-border px-3.5 py-3">
                   <div className="flex items-center gap-2">
                     <span className={cn('size-2.5 rounded-full', col.dot)} />
@@ -296,17 +485,16 @@ export function TasksPage() {
                   </div>
                   <p className="mt-0.5 pl-4.5 text-[11px] text-muted-foreground">{col.hint}</p>
                 </header>
-                <div className="grid max-h-[68vh] content-start gap-2.5 overflow-y-auto p-2.5">
+                <div className="flex max-h-[78vh] flex-col gap-2.5 overflow-y-auto p-2.5">
                   {list.length === 0 ? (
                     <p className="py-8 text-center text-xs text-muted-foreground">No tasks</p>
                   ) : (
                     list.map((x) => (
                       <TaskCard
-                        key={x.c.id + x.s.key}
+                        key={x.id}
                         x={x}
                         all={all}
-                        review={isLead && !all && REVIEW_STEPS.includes(x.s.status) && !isDone(x.s)}
-                        client={clientOf(x.c.clientId)}
+                        client={clientOf(x.clientId)?.businessName}
                         nameOf={nameOf}
                         onOpen={() => go(x)}
                       />
@@ -318,6 +506,8 @@ export function TasksPage() {
           })}
         </div>
       </Card>
+      {adding && <WorkTaskForm onClose={() => setAdding(false)} />}
+      {opened && <WorkTaskView t={opened} onClose={() => setOpenId('')} />}
     </div>
   );
 }
@@ -325,81 +515,112 @@ export function TasksPage() {
 function TaskCard({
   x,
   all,
-  review,
   client,
   nameOf,
   onOpen,
 }: {
-  x: Task;
+  x: Item;
   all: boolean;
-  review: boolean;
-  client: string;
+  client?: string;
   nameOf: (id: string) => string;
   onOpen: () => void;
 }) {
-  const { c, s } = x;
-  const step = stepOf(s);
-  const done = isDone(s);
-  const Icon = STAGE_ICON[s.key];
+  const Icon = x.icon;
+  const done = x.state === 'done';
+  const flow = x.stageKey ? STAGE_FLOW[x.stageKey] : [];
   return (
     <button
       onClick={onOpen}
-      className={cn(
-        'w-full rounded-xl border border-border bg-card p-3 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md',
-        x.late && 'border-l-4 border-l-danger',
-        review && 'border-l-4 border-l-warning',
-      )}
+      className="relative w-full shrink-0 rounded-xl border border-border bg-card p-3 pl-3.5 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-primary/50 hover:shadow-md"
     >
-      <div className="flex items-center gap-2">
-        <span className="grid size-6 place-items-center rounded-md bg-primary/10 text-primary">
-          <Icon className="size-3.5" />
+      {/* Accent on the left: to check, late, or other work. */}
+      <span
+        className={cn(
+          'absolute inset-y-0 left-0 w-1 rounded-l-xl',
+          x.toCheck ? 'bg-warning' : x.late ? 'bg-danger' : x.kind === 'work' ? 'bg-violet-500' : 'bg-transparent',
+        )}
+      />
+
+      {/* Kind and the most important badge */}
+      <div className="flex items-center gap-1.5">
+        <span
+          className={cn(
+            'flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] font-semibold',
+            x.kind === 'work' ? 'bg-violet-500/12 text-violet-500' : 'bg-primary/10 text-primary',
+          )}
+        >
+          <Icon className="size-3.5" /> {x.label}
         </span>
-        <span className="text-xs font-semibold">{s.name}</span>
+        {x.priority && x.priority !== 'Normal' && (
+          <span className={cn('flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold', PRIORITY_TONE[x.priority])}>
+            <Flag className="size-3" /> {x.priority}
+          </span>
+        )}
         <span className="ml-auto">
-          {x.late ? (
-            <Badge tone="danger">{durationText(stageDelay(s))} late</Badge>
-          ) : review ? (
-            <Badge tone="warning">Your review</Badge>
+          {x.toCheck ? (
+            <Badge tone="warning">{x.state === 'blocked' ? 'Problem' : 'To check'}</Badge>
+          ) : x.state === 'blocked' ? (
+            <Badge tone="danger">Problem</Badge>
+          ) : done ? (
+            <Badge tone={x.onTime ? 'success' : 'danger'}>{x.onTime ? 'On time' : 'Late'}</Badge>
           ) : null}
         </span>
       </div>
-      <div className="mt-2 line-clamp-2 font-medium">{c.name}</div>
-      <div className="truncate text-xs text-muted-foreground">
-        {c.code} · {client}
+
+      <div className="mt-2 line-clamp-2 leading-snug font-semibold">{x.title}</div>
+      <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+        {x.clientId ? <Building2 className="size-3.5 shrink-0" /> : <Globe className="size-3.5 shrink-0" />}
+        <span className="truncate">
+          {client ?? 'General work'}
+          {x.code ? ` · ${x.code}` : ''}
+        </span>
       </div>
 
-      <div className="mt-2.5 flex items-center gap-2">
-        <Tag s={s.status} />
-        {!done && (
-          <div className="flex flex-1 items-center gap-1.5">
-            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
-              <div className="h-full rounded-full bg-primary" style={{ width: `${((step.no - 1) / (step.total - 1)) * 100}%` }} />
-            </div>
-            <span className="text-[11px] text-muted-foreground">
-              {step.no}/{step.total}
+      {/* Content stages: where the stage is, as steps. */}
+      {x.step && !done && (
+        <div className="mt-2.5">
+          <div className="flex gap-1">
+            {flow.map((st, i) => (
+              <span key={st} className={cn('h-1.5 flex-1 rounded-full', i < x.step!.no ? 'bg-primary' : 'bg-muted')} title={st} />
+            ))}
+          </div>
+          <div className="mt-1 flex justify-between text-[11px] text-muted-foreground">
+            <span>{x.step.status}</span>
+            <span>
+              Step {x.step.no} of {x.step.total}
             </span>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {x.locked ? (
-        <div className="mt-2 flex items-center gap-1 text-[11px] text-muted-foreground">
+        <div className="mt-2 flex items-center gap-1 rounded-md bg-muted px-2 py-1 text-[11px] text-muted-foreground">
           <Lock className="size-3 shrink-0" /> {x.locked}
         </div>
+      ) : x.note ? (
+        <div className="mt-2 line-clamp-2 rounded-md bg-danger/10 px-2 py-1 text-[11px] text-danger">
+          <b>{x.state === 'changes' ? 'Changes: ' : 'Problem: '}</b>
+          {x.note}
+        </div>
       ) : (
-        !done && nextUp(s) && <div className="mt-2 text-[11px] text-primary">{nextUp(s)}</div>
+        !done && x.next && <div className="mt-2 text-[11px] font-medium text-primary">{x.next}</div>
       )}
 
       <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-border pt-2.5">
-        <span className={cn('flex items-center gap-1 text-xs', x.late ? 'text-danger' : 'text-muted-foreground')}>
-          <CalendarClock className="size-3.5" />
-          {done ? `Done ${fmtDT(s.actualAt)}` : fmtDT(s.plannedAt)}
+        <span className={cn('flex min-w-0 items-center gap-1 text-xs', x.late ? 'font-semibold text-danger' : 'text-muted-foreground')}>
+          <CalendarClock className="size-3.5 shrink-0" />
+          <span className="truncate">{done ? `Done ${fmtDT(x.doneAt)}` : x.late ? `${durationText(x.lateBy)} late` : fmtDT(x.due)}</span>
         </span>
-        {s.assigneeIds.length ? (
-          <div className="flex -space-x-2" title={s.assigneeIds.map(nameOf).join(', ')}>
-            {s.assigneeIds.slice(0, 3).map((id) => (
+        {x.assigneeIds.length ? (
+          <div className="flex shrink-0 items-center -space-x-2" title={x.assigneeIds.map(nameOf).join(', ')}>
+            {x.assigneeIds.slice(0, 3).map((id) => (
               <Avatar key={id} name={nameOf(id)} sm />
             ))}
+            {x.assigneeIds.length > 3 && (
+              <span className="grid size-7 place-items-center rounded-full bg-muted text-[11px] font-semibold ring-2 ring-card">
+                +{x.assigneeIds.length - 3}
+              </span>
+            )}
           </div>
         ) : (
           all && <Badge tone="warning">Not assigned</Badge>

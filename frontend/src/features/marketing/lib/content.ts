@@ -231,18 +231,69 @@ export function needsFor(c: Content, s: Stage, a: StageAction): Need[] {
   }
 }
 
-/** Can this person update the stage? The people assigned to it, the content manager, the Team Lead and Admin. */
-export const canUpdateStage = (c: Content, s: Stage, userId: string, level: RoleLevel) =>
-  lead(level) || s.assigneeIds.includes(userId) || c.managerId === userId;
+/**
+ * Who may change a stage's status: the content manager (chosen when the content is created), the Team Lead and Admin.
+ * The people doing the work update their task instead (start, submit, report a problem).
+ */
+export const canChangeStatus = (c: Content, userId: string, level: RoleLevel) => lead(level) || c.managerId === userId;
 
-/** Who may press a button, in words: "Team Lead or Admin", or the stage's people. */
-export const whoCan = (a: StageAction) => (a.lead ? 'Team Lead or Admin' : 'Person assigned, content manager, Team Lead or Admin');
+/** Who may press a button, in words. */
+export const whoCan = (a: StageAction) => (a.lead ? 'Team Lead or Admin' : 'Content manager, Team Lead or Admin');
+
+// ---- Tasks: one stage given to a person ----
+
+/** Where a task is, for the person doing it. */
+export type TaskState = 'todo' | 'working' | 'changes' | 'submitted' | 'blocked' | 'done';
+
+export const TASK_LABEL: Record<TaskState, string> = {
+  todo: 'To do',
+  working: 'Working',
+  changes: 'Changes requested',
+  submitted: 'Submitted',
+  blocked: 'Problem reported',
+  done: 'Done',
+};
+
+/** Badge colours for each task state. */
+export const TASK_TONE: Record<TaskState, string> = {
+  todo: 'bg-muted text-muted-foreground',
+  working: 'bg-primary/15 text-primary',
+  changes: 'bg-danger/15 text-danger',
+  submitted: 'bg-warning/15 text-warning',
+  blocked: 'bg-danger/15 text-danger',
+  done: 'bg-success/15 text-success',
+};
+
+/** Steps where the work is out of the worker's hands: being checked, with the client, or scheduled. */
+export const WAITING_STEPS = ['Team review', 'Client review', 'Files uploaded', 'Scheduled'];
+
+export function taskStateOf(s: Stage): TaskState {
+  if (isDone(s)) return 'done';
+  if (s.task?.state === 'blocked') return 'blocked';
+  if (s.task?.state === 'changes') return 'changes';
+  if (s.task?.state === 'submitted' || WAITING_STEPS.includes(s.status)) return 'submitted';
+  if (s.status === NOT_STARTED) return 'todo';
+  return 'working';
+}
+
+/** Who has a submitted task now, in words. */
+export const waitingOn = (s: Stage) =>
+  s.status === 'Client review' ? 'With the client' : s.status === 'Scheduled' ? 'Scheduled to post' : 'With the Team Lead';
+
+/** What must be filled in before the worker can submit: the needs of the next forward step. */
+export function submitNeeds(c: Content, s: Stage): Need[] {
+  const a = STAGE_ACTIONS[s.key].find((x) => x.from === s.status && !x.back);
+  return a ? needsFor(c, s, a) : [];
+}
+
+/** Was a finished task finished by its deadline? */
+export const onTime = (s: Stage) => !!s.actualAt && (!s.plannedAt || s.actualAt <= s.plannedAt);
 
 /** Why a button can't be pressed yet (role or missing details), or null. The server checks the same thing. */
 export function actionBlocker(c: Content, s: Stage, a: StageAction, level: RoleLevel, userId?: string): string | null {
   if (a.lead && !lead(level)) return `Only the Team Lead or Admin can do "${a.label}".`;
-  if (userId != null && !canUpdateStage(c, s, userId, level))
-    return `Only the person assigned to ${s.name}, the content manager, the Team Lead or Admin can update it.`;
+  if (userId != null && !canChangeStatus(c, userId, level))
+    return `Only the content manager, the Team Lead or Admin can change the status of ${s.name}.`;
   const missing = needsFor(c, s, a).filter((x) => !x.ok);
   return missing.length ? `Fill in first: ${missing.map((x) => x.label.toLowerCase()).join(', ')}.` : null;
 }

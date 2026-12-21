@@ -7,6 +7,8 @@ export type ServiceKey = 'marketing';
 export type PageKey =
   | 'dashboard'
   | 'clients'
+  | 'leads'
+  | 'meetings'
   | 'plans'
   | 'calendar'
   | 'content'
@@ -15,6 +17,8 @@ export type PageKey =
   | 'members'
   | 'roles'
   | 'billing'
+  | 'payroll'
+  | 'payments'
   | 'expenses'
   | 'reports'
   | 'activity'

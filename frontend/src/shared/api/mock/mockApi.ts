@@ -1,15 +1,24 @@
-import { Ads, Content, EditWork, PaymentKind, ShootPlan, Stage, StageEvent, StageKey } from '@/features/marketing/types';
+import { Ads, Content, EditWork, PaymentKind, ShootPlan, Stage, StageEvent, StageKey, WorkTask } from '@/features/marketing/types';
 import { Api, NewContent } from '@/shared/api/contract';
-import { DB, buildSeed, defaultSettings } from '@/shared/api/mock/seed';
+import { DB, PAGE_KEYS, SALES_ROLE, buildSeed, defaultSettings } from '@/shared/api/mock/seed';
+import { buildSalesSeed } from './seedSales';
+import type { Meeting, SalesLead } from '@/features/sales/types';
+import type { Earning, PayProfile } from '@/features/payroll/types';
+import { buildPayrollSeed } from './seedPayroll';
 import { emit } from '@/shared/api/events';
 import { addDays, stamp, toISO } from '@/shared/lib/dates';
 import { uid } from '@/shared/lib/format';
-import type { Invoice, RoleLevel } from '@/shared/types/index';
+import type { Invoice, PageKey, Perm, RoleLevel } from '@/shared/types/index';
 import {
   DONE,
   NOT_STARTED,
   SYSTEM_FIELDS,
   actionBlocker,
+  canChangeStatus,
+  submitNeeds,
+  taskStateOf,
+  STAGE_FLOW,
+  WAITING_STEPS,
   advanceReceived,
   contentTeamIds,
   findAction,
@@ -63,6 +72,53 @@ function upgrade(d: DB): DB {
     delete old.balance;
   }
   d.contents = d.contents.map(upgradeContent);
+  // Other work arrived with this version: Team Lead roles may create and assign tasks; team roles only see theirs.
+  if (!Array.isArray(d.tasks)) {
+    d.tasks = [];
+    for (const r of d.roles) {
+      const t = r.permissions.tasks;
+      if (!t) continue;
+      if (r.level === 'lead') Object.assign(t, { view: true, create: true, edit: true, delete: true });
+      if (r.level === 'team') Object.assign(t, { create: false, edit: false, delete: false });
+    }
+  }
+  // Leads and meetings arrived with this version: give every role the new pages, add the Sales role and demo data.
+  if (!Array.isArray(d.leads)) {
+    for (const r of d.roles)
+      for (const { key } of PAGE_KEYS)
+        if (!r.permissions[key]) {
+          const all = r.level === 'admin' || (r.level === 'lead' && (key === 'leads' || key === 'meetings'));
+          r.permissions[key] = { view: all || key === 'meetings', create: all, edit: all, delete: all };
+        }
+    if (!d.roles.some((r) => r.id === 'r_sales')) d.roles.push(SALES_ROLE());
+    if (!d.members.some((m) => m.id === 'm_rahul' || m.email === 'rahul@nexo.com'))
+      d.members.push({
+        id: 'm_rahul',
+        name: 'Rahul',
+        email: 'rahul@nexo.com',
+        phone: '9845012345',
+        roleId: 'r_sales',
+        active: true,
+        worksOn: [],
+        unavailable: [],
+      });
+    const s = buildSalesSeed();
+    d.leads = s.leads;
+    d.meetings = s.meetings;
+  }
+  // Payroll arrived with this version: Admin and Finance get the new pages, plus the rate card and demo pay.
+  if (!d.payroll) {
+    for (const r of d.roles)
+      for (const key of ['payroll', 'payments'] as const)
+        if (!r.permissions[key]) {
+          const all = r.level === 'admin' || r.id === 'r_finance';
+          r.permissions[key] = { view: all, create: all, edit: all, delete: all };
+        }
+    d.payroll = buildPayrollSeed();
+  }
+  // Lead priority words changed from Hot / Warm / Cold to High / Medium / Low.
+  const OLD_PRIORITY: Record<string, SalesLead['priority']> = { Hot: 'High', Warm: 'Medium', Cold: 'Low' };
+  for (const l of d.leads) if (OLD_PRIORITY[l.priority]) l.priority = OLD_PRIORITY[l.priority];
   return d;
 }
 
@@ -77,6 +133,12 @@ const log = (action: string, entity: string, detail: string, entityId?: string) 
   db.activity.unshift({ id: uid('act'), at: stamp(), userId: db.sessionUserId ?? 'system', action, entity, entityId, detail });
   db.activity = db.activity.slice(0, 500);
 };
+
+/** Submitted work is locked for the worker until it is sent back; the content manager, Team Lead and Admin can still edit. */
+function submittedLock(c: Content, s: Stage): string | null {
+  if (s.task?.state !== 'submitted' || canChangeStatus(c, me(), level())) return null;
+  return 'You submitted this work. It is locked until the Team Lead sends it back for changes.';
+}
 
 const nextInvoiceNo = () =>
   `INV-${String(Math.max(0, ...db.invoices.map((x) => Number(x.number.replace(/\D/g, '')) || 0)) + 1).padStart(3, '0')}`;
@@ -181,6 +243,22 @@ const level = (): RoleLevel => {
   const m = db.members.find((x) => x.id === db.sessionUserId);
   return db.roles.find((r) => r.id === m?.roleId)?.level ?? 'team';
 };
+/** Does the signed-in member's role allow this on a page (Roles & Access)? Admin always can. */
+const allowed = (page: PageKey, act: keyof Perm) => {
+  const m = db.members.find((x) => x.id === db.sessionUserId);
+  const r = db.roles.find((x) => x.id === m?.roleId);
+  return r?.level === 'admin' || !!r?.permissions[page]?.[act];
+};
+/** May check (approve, send back, reopen) or edit this task: its creator, a Team Lead, Admin, or Tasks · Edit. */
+const taskBoss = (t: WorkTask) => t.createdBy === me() || level() !== 'team' || allowed('tasks', 'edit');
+
+/** Team Lead, Admin, its creator or Meetings · Edit may change a meeting. */
+const meetingBoss = (m: Meeting) => m.createdBy === me() || level() !== 'team' || allowed('meetings', 'edit');
+const seesMeeting = (m: Meeting) => level() !== 'team' || m.createdBy === me() || m.attendeeIds.includes(me());
+const leadEvent = (l: SalesLead, kind: SalesLead['history'][number]['kind'], text: string) =>
+  l.history.push({ at: now(), by: me(), kind, text });
+const digits = (s: string) => s.replace(/\D/g, '').slice(-10);
+
 const canPay = () => {
   const m = db.members.find((x) => x.id === db.sessionUserId);
   const r = db.roles.find((x) => x.id === m?.roleId);
@@ -461,6 +539,7 @@ export const mockApi: Api = {
     const c = content(contentId);
     const s = stageOf(c, key);
     if (patch.status && patch.status !== s.status) throw new Error('Use the stage buttons to change the step');
+    if ((patch.script || patch.plan || patch.capture || patch.work) && submittedLock(c, s)) throw new Error(submittedLock(c, s)!);
 
     // Stage work fields are merged; anything the system sets itself is ignored.
     if (patch.script) s.script = { text: '', docLink: '', refLinks: '', ...s.script, ...strip(patch.script, SYSTEM_FIELDS.script) };
@@ -528,6 +607,13 @@ export const mockApi: Api = {
       s.actualAt = at;
       s.delayReason = undefined;
     } else s.actualAt = undefined;
+    // The worker's task follows the status: sent back = changes requested, waiting steps keep it submitted,
+    // a working step hands it back to the worker, Completed ends it.
+    if (a.back) s.task = { state: 'changes', at, by: me(), note: reason };
+    else if (a.to === DONE) s.task = undefined;
+    else if (WAITING_STEPS.includes(a.to))
+      s.task = { state: 'submitted', at: s.task?.state === 'submitted' ? s.task.at : at, by: s.task?.by ?? me(), note: s.task?.note };
+    else s.task = { state: 'working', at, by: me() };
 
     if (key === 'script' && s.script) {
       if (a.id === 'teamOk') Object.assign(s.script, { approvedAt: at, approvedBy: me() });
@@ -557,10 +643,87 @@ export const mockApi: Api = {
     persist();
     return clone(c);
   },
+  async taskAction(contentId, key, act, note = '') {
+    const c = content(contentId);
+    const s = stageOf(c, key);
+    const who = me();
+    const worker = s.assigneeIds.includes(who);
+    const boss = canChangeStatus(c, who, level());
+    const state = taskStateOf(s);
+    const at = now();
+    const why = note.trim();
+    const event = (action: string, reason = why, back?: StageEvent['back']) =>
+      s.history.push({ at, type: 'Note', from: s.plannedAt, reason, by: who, action, back });
+    if (!worker && !(boss && (act === 'changes' || act === 'solved'))) throw new Error(`Only the person assigned to ${s.name} can do this`);
+    switch (act) {
+      case 'start': {
+        if (state !== 'todo') throw new Error('This task has already started');
+        const lock = lockReason(
+          c,
+          s,
+          db.plans.find((p) => p.id === c.planId),
+        );
+        if (lock) throw new Error(lock);
+        const to = STAGE_FLOW[key][1];
+        s.history.push({
+          at,
+          type: 'Status',
+          from: s.plannedAt,
+          reason: '',
+          fromStatus: s.status,
+          toStatus: to,
+          by: who,
+          action: 'Started work',
+        });
+        s.status = to;
+        s.task = { state: 'working', at, by: who };
+        if (key === 'publish') c.publish.status = 'Not prepared';
+        break;
+      }
+      case 'submit': {
+        if (state !== 'working' && state !== 'changes') throw new Error('Start the work before submitting');
+        const missing = submitNeeds(c, s).filter((n) => !n.ok);
+        if (missing.length) throw new Error(`Fill in first: ${missing.map((n) => n.label.toLowerCase()).join(', ')}`);
+        s.task = { state: 'submitted', at, by: who, note: why || undefined };
+        event('Submitted to Team Lead');
+        break;
+      }
+      case 'problem':
+        if (state === 'done') throw new Error('This task is finished');
+        if (!why) throw new Error('Write what the problem is');
+        s.task = { state: 'blocked', at, by: who, note: why };
+        event('Reported a problem');
+        break;
+      case 'solved':
+        if (state !== 'blocked') throw new Error('No problem is open on this task');
+        // Back to where it was: not started yet, or being worked on.
+        s.task = s.status === NOT_STARTED ? undefined : { state: 'working', at, by: who };
+        event('Problem solved');
+        break;
+      case 'changes':
+        if (!boss) throw new Error('Only the content manager, Team Lead or Admin can ask for changes');
+        if (state !== 'submitted') throw new Error('Only submitted work can be sent back');
+        if (!why) throw new Error('Write the changes needed');
+        s.task = { state: 'changes', at, by: who, note: why };
+        event('Asked for changes', why, 'team');
+        break;
+    }
+    const label = {
+      start: 'started',
+      submit: 'submitted',
+      problem: 'reported a problem on',
+      solved: 'solved the problem on',
+      changes: 'asked for changes on',
+    }[act];
+    log(`${s.name}: ${label}${why ? ` · ${why}` : ''}`, 'Content', c.name, c.id);
+    persist();
+    return clone(c);
+  },
   async addEditVersion(contentId, key, v) {
     const c = content(contentId);
     const s = stageOf(c, key);
     if (!v.link.trim()) throw new Error('Paste the edited file link');
+    if (submittedLock(c, s)) throw new Error(submittedLock(c, s)!);
     const w = workOf(s);
     const no = w.versions.length + 1;
     w.versions.push({ no, link: v.link.trim(), notes: v.notes, by: me(), at: now() });
@@ -799,6 +962,447 @@ export const mockApi: Api = {
   },
   async deleteExpense(id) {
     db.expenses = db.expenses.filter((x) => x.id !== id);
+    persist();
+  },
+
+  async listWorkTasks() {
+    return clone(db.tasks ?? []);
+  },
+  async saveWorkTask(t) {
+    const old = t.id ? db.tasks.find((x) => x.id === t.id) : undefined;
+    if (old ? !taskBoss(old) : !allowed('tasks', 'create'))
+      throw new Error(old ? 'Only the person who created this task, a Team Lead or Admin can edit it' : 'Your role cannot create tasks');
+    if (!t.title?.trim()) throw new Error('Write what needs to be done');
+    if (!t.assigneeIds?.length) throw new Error('Choose who will do it');
+    if (!t.dueAt) throw new Error('Set the deadline');
+    if (t.clientId && !db.clients.some((c) => c.id === t.clientId)) throw new Error('Client not found');
+    const at = now();
+    const fields = {
+      title: t.title.trim(),
+      details: (t.details ?? '').trim(),
+      clientId: t.clientId || undefined,
+      assigneeIds: t.assigneeIds,
+      dueAt: t.dueAt,
+      priority: t.priority ?? 'Normal',
+      check: !!t.check,
+    };
+    let rec: WorkTask;
+    if (old) {
+      Object.assign(old, fields);
+      old.history.push({ at, by: me(), action: 'Edited the task' });
+      rec = old;
+    } else {
+      rec = {
+        ...fields,
+        id: uid('t'),
+        createdBy: me(),
+        createdAt: at,
+        state: 'todo',
+        history: [{ at, by: me(), action: 'Created the task' }],
+      };
+      db.tasks.push(rec);
+    }
+    const names = rec.assigneeIds.map((id) => db.members.find((m) => m.id === id)?.name).join(', ');
+    log(old ? 'Edited task' : 'Created task', 'Tasks', `${rec.title} · ${names}`, rec.id);
+    persist();
+    return clone(rec);
+  },
+  async workTaskAction(id, act, note = '') {
+    const t = db.tasks.find((x) => x.id === id);
+    if (!t) throw new Error('Task not found');
+    const worker = t.assigneeIds.includes(me());
+    const boss = taskBoss(t);
+    const why = note.trim();
+    const at = now();
+    const go = (state: WorkTask['state'], action: string, keepNote = true) => {
+      t.state = state;
+      t.note = keepNote ? why || undefined : undefined;
+      t.doneAt = state === 'done' ? at : undefined;
+      t.history.push({ at, by: me(), action, note: why || undefined });
+    };
+    const need = (ok: boolean, msg: string) => {
+      if (!ok) throw new Error(msg);
+    };
+    switch (act) {
+      case 'start':
+        need(worker, 'Only the people given this task can start it');
+        need(t.state === 'todo', 'This task has already started');
+        go('working', 'Started work', false);
+        break;
+      case 'submit':
+        need(worker, 'Only the people given this task can finish it');
+        need(t.state === 'working' || t.state === 'changes', 'Start the task first');
+        if (t.check) go('submitted', 'Submitted for checking');
+        else go('done', 'Marked done');
+        break;
+      case 'problem':
+        need(worker, 'Only the people given this task can report a problem');
+        need(t.state !== 'done', 'This task is finished');
+        need(!!why, 'Write what the problem is');
+        go('blocked', 'Reported a problem');
+        break;
+      case 'solved':
+        need(worker || boss, 'You cannot change this task');
+        need(t.state === 'blocked', 'No problem is open on this task');
+        go('working', 'Problem solved', false);
+        break;
+      case 'approve':
+        need(boss, 'Only the person who created this task, a Team Lead or Admin can approve it');
+        need(t.state === 'submitted', 'Only submitted work can be approved');
+        go('done', 'Approved', false);
+        break;
+      case 'changes':
+        need(boss, 'Only the person who created this task, a Team Lead or Admin can ask for changes');
+        need(t.state === 'submitted', 'Only submitted work can be sent back');
+        need(!!why, 'Write the changes needed');
+        go('changes', 'Asked for changes');
+        break;
+      case 'reopen':
+        need(boss, 'Only the person who created this task, a Team Lead or Admin can reopen it');
+        need(t.state === 'done', 'This task is not finished');
+        need(!!why, 'Write why it is being reopened');
+        go('working', 'Reopened');
+        break;
+    }
+    log(`Task: ${t.history.at(-1)!.action}`, 'Tasks', `${t.title}${why ? ` · ${why}` : ''}`, t.id);
+    persist();
+    return clone(t);
+  },
+  async deleteWorkTask(id) {
+    const t = db.tasks.find((x) => x.id === id);
+    if (!t) return;
+    const own = t.createdBy === me() && t.state === 'todo';
+    if (!allowed('tasks', 'delete') && !own) throw new Error('Your role cannot delete tasks');
+    db.tasks = db.tasks.filter((x) => x.id !== id);
+    log('Deleted task', 'Tasks', t.title, id);
+    persist();
+  },
+  async listSalesLeads() {
+    return allowed('leads', 'view') ? clone(db.leads) : [];
+  },
+  async saveSalesLead(l) {
+    const old = l.id ? db.leads.find((x) => x.id === l.id) : undefined;
+    if (!allowed('leads', old ? 'edit' : 'create')) throw new Error(old ? 'Your role cannot edit leads' : 'Your role cannot add leads');
+    if (!l.name?.trim()) throw new Error('Enter the lead name');
+    if (!digits(l.phone ?? '')) throw new Error('Enter a phone number');
+    if (l.email && !/^\S+@\S+\.\S+$/.test(l.email)) throw new Error('Email looks wrong');
+    const dup = db.leads.find((x) => x.id !== l.id && digits(x.phone) === digits(l.phone ?? ''));
+    if (dup) throw new Error(`This phone number is already on lead ${dup.code} (${dup.name})`);
+    if (l.status === 'Lost' && !l.lostReason?.trim()) throw new Error('Write why the lead was lost');
+    if ((l.budget ?? 0) < 0) throw new Error('Budget cannot be negative');
+    const at = now();
+    const fields = {
+      name: l.name.trim(),
+      company: (l.company ?? '').trim(),
+      email: (l.email ?? '').trim(),
+      phone: (l.phone ?? '').trim(),
+      city: (l.city ?? '').trim(),
+      status: l.status ?? 'New',
+      source: l.source ?? 'WhatsApp',
+      priority: l.priority ?? 'Medium',
+      services: l.services ?? [],
+      budget: Number(l.budget) || 0,
+      ownerId: l.ownerId || me(),
+      nextFollowUp: l.nextFollowUp ?? '',
+      notes: (l.notes ?? '').trim(),
+      meetingNotes: (l.meetingNotes ?? '').trim(),
+      specialNotes: (l.specialNotes ?? '').trim(),
+      lostReason: l.status === 'Lost' ? l.lostReason?.trim() : undefined,
+    };
+    let rec: SalesLead;
+    if (old) {
+      const was = old.status;
+      Object.assign(old, fields);
+      if (was !== old.status) {
+        leadEvent(old, 'status', `Status changed from ${was} to ${old.status}${old.lostReason ? ` · ${old.lostReason}` : ''}`);
+        old.convertedAt = old.status === 'Converted' ? at : undefined;
+      } else leadEvent(old, 'edit', 'Details edited');
+      rec = old;
+    } else {
+      const n = Math.max(0, ...db.leads.map((x) => Number(x.code.replace(/\D/g, '')) || 0)) + 1;
+      rec = {
+        ...fields,
+        id: uid('ld'),
+        code: `LD-${String(n).padStart(4, '0')}`,
+        createdAt: at,
+        createdBy: me(),
+        convertedAt: fields.status === 'Converted' ? at : undefined,
+        history: [{ at, by: me(), kind: 'created', text: `Lead added from ${fields.source}` }],
+      };
+      db.leads.unshift(rec);
+    }
+    log(old ? 'Edited lead' : 'Added lead', 'Leads', `${rec.code} · ${rec.name}${rec.company ? ` (${rec.company})` : ''}`, rec.id);
+    persist();
+    return clone(rec);
+  },
+  async updateSalesLead(id, u) {
+    const l = db.leads.find((x) => x.id === id);
+    if (!l) throw new Error('Lead not found');
+    if (!allowed('leads', 'edit')) throw new Error('Your role cannot update leads');
+    if (u.status && u.status !== l.status) {
+      if (u.status === 'Lost' && !u.reason?.trim()) throw new Error('Write why the lead was lost');
+      leadEvent(l, 'status', `Status changed from ${l.status} to ${u.status}${u.reason?.trim() ? ` · ${u.reason.trim()}` : ''}`);
+      l.status = u.status;
+      l.lostReason = u.status === 'Lost' ? u.reason?.trim() : undefined;
+      l.convertedAt = u.status === 'Converted' ? now() : undefined;
+      if (u.status === 'Converted' || u.status === 'Lost') l.nextFollowUp = '';
+      log(`Lead ${u.status === 'Converted' ? 'converted' : `moved to ${u.status}`}`, 'Leads', `${l.code} · ${l.name}`, l.id);
+    }
+    if (u.note?.trim()) {
+      leadEvent(l, u.kind ?? 'note', u.note.trim());
+      log(u.kind === 'call' ? 'Logged a call' : 'Added a note', 'Leads', `${l.code} · ${u.note.trim()}`, l.id);
+    }
+    if (u.nextFollowUp !== undefined && u.nextFollowUp !== l.nextFollowUp) {
+      l.nextFollowUp = u.nextFollowUp;
+      leadEvent(
+        l,
+        'followup',
+        u.nextFollowUp ? `Next follow-up set for ${u.nextFollowUp.split('-').reverse().join('-')}` : 'Follow-up cleared',
+      );
+    }
+    persist();
+    return clone(l);
+  },
+  async deleteSalesLead(id) {
+    const l = db.leads.find((x) => x.id === id);
+    if (!l) return;
+    if (!allowed('leads', 'delete')) throw new Error('Your role cannot delete leads');
+    // Keep the meetings, now as meetings with an outside contact.
+    for (const m of db.meetings)
+      if (m.leadId === id)
+        Object.assign(m, { with: 'outside', leadId: undefined, contactName: m.contactName || l.name, phone: m.phone || l.phone });
+    db.leads = db.leads.filter((x) => x.id !== id);
+    log('Deleted lead', 'Leads', `${l.code} · ${l.name}`, id);
+    persist();
+  },
+
+  async listMeetings() {
+    return allowed('meetings', 'view') ? clone(db.meetings.filter(seesMeeting)) : [];
+  },
+  async saveMeeting(m) {
+    const old = m.id ? db.meetings.find((x) => x.id === m.id) : undefined;
+    if (old ? !meetingBoss(old) : !allowed('meetings', 'create'))
+      throw new Error(
+        old ? 'Only the person who scheduled it, a Team Lead or Admin can edit this meeting' : 'Your role cannot schedule meetings',
+      );
+    if (!m.title?.trim()) throw new Error('Enter a title');
+    if (!m.at) throw new Error('Choose the date and time');
+    const w = m.with ?? 'outside';
+    if (w === 'lead' && !db.leads.some((x) => x.id === m.leadId)) throw new Error('Choose the lead');
+    if (w === 'client' && !db.clients.some((x) => x.id === m.clientId)) throw new Error('Choose the client');
+    if (w === 'outside' && !m.contactName?.trim()) throw new Error('Enter the contact name');
+    if (m.link && !/^https?:\/\//.test(m.link)) throw new Error('Meeting link must start with https://');
+    const attendeeIds = m.attendeeIds?.length ? m.attendeeIds : [me()];
+    const fields = {
+      title: m.title.trim(),
+      kind: m.kind ?? 'Meeting',
+      category: m.category ?? 'Client',
+      with: w,
+      leadId: w === 'lead' ? m.leadId : undefined,
+      clientId: w === 'client' ? m.clientId : undefined,
+      contactName: w === 'outside' ? (m.contactName ?? '').trim() : '',
+      phone: w === 'outside' ? (m.phone ?? '').trim() : '',
+      at: m.at,
+      duration: m.duration ?? 30,
+      agenda: (m.agenda ?? '').trim(),
+      link: (m.link ?? '').trim(),
+      reminder: m.reminder ?? 30,
+      attendeeIds,
+    };
+    let rec: Meeting;
+    if (old) {
+      Object.assign(old, fields);
+      rec = old;
+    } else {
+      rec = { ...fields, id: uid('mt'), status: 'Scheduled', createdBy: me(), createdAt: now() };
+      db.meetings.push(rec);
+    }
+    const lead = db.leads.find((x) => x.id === rec.leadId);
+    if (lead && !old) leadEvent(lead, 'meeting', `${rec.kind} scheduled: ${rec.title} · ${rec.at.replace('T', ' ')}`);
+    log(old ? 'Edited meeting' : `Scheduled ${rec.kind.toLowerCase()}`, 'Meetings', `${rec.title} · ${rec.at.replace('T', ' ')}`, rec.id);
+    persist();
+    return clone(rec);
+  },
+  async setMeetingStatus(id, status, outcome = '') {
+    const m = db.meetings.find((x) => x.id === id);
+    if (!m) throw new Error('Meeting not found');
+    if (!meetingBoss(m) && !m.attendeeIds.includes(me())) throw new Error('Only people in this meeting can update it');
+    if (status === 'Cancelled' && !outcome.trim()) throw new Error('Write why it was cancelled');
+    m.status = status;
+    m.outcome = outcome.trim() || (status === 'Scheduled' ? undefined : m.outcome);
+    const lead = db.leads.find((x) => x.id === m.leadId);
+    if (lead && status !== 'Scheduled') leadEvent(lead, 'meeting', `${m.title}: ${status}${outcome.trim() ? ` · ${outcome.trim()}` : ''}`);
+    log(`Meeting ${status.toLowerCase()}`, 'Meetings', `${m.title}${outcome.trim() ? ` · ${outcome.trim()}` : ''}`, m.id);
+    persist();
+    return clone(m);
+  },
+  async deleteMeeting(id) {
+    const m = db.meetings.find((x) => x.id === id);
+    if (!m) return;
+    if (m.createdBy !== me() && !allowed('meetings', 'delete')) throw new Error('Only the person who scheduled it or Admin can delete it');
+    db.meetings = db.meetings.filter((x) => x.id !== id);
+    log('Deleted meeting', 'Meetings', m.title, id);
+    persist();
+  },
+
+  async getPayroll() {
+    if (!allowed('payroll', 'view') && !allowed('payments', 'view')) throw new Error('Your role cannot see payroll');
+    return clone(db.payroll);
+  },
+  async savePayRate(r) {
+    if (!allowed('payroll', 'edit')) throw new Error('Your role cannot change the rate card');
+    if (!r.name?.trim() || !r.group?.trim()) throw new Error('Enter the group and the work name');
+    const min = Number(r.min) || 0;
+    const max = Number(r.max) || min;
+    if (min <= 0) throw new Error('Enter the rate');
+    if (max < min) throw new Error('The highest rate cannot be lower than the lowest');
+    const fields = { group: r.group.trim(), name: r.name.trim(), min, max, unit: r.unit ?? 'task', stages: r.stages ?? [] };
+    const old = r.id ? db.payroll.rates.find((x) => x.id === r.id) : undefined;
+    const rec = old ? Object.assign(old, fields) : { ...fields, id: uid('rt') };
+    if (!old) db.payroll.rates.push(rec);
+    log(old ? 'Edited pay rate' : 'Added pay rate', 'Payroll', `${rec.group} · ${rec.name}`, rec.id);
+    persist();
+    return clone(rec);
+  },
+  async deletePayRate(id) {
+    if (!allowed('payroll', 'delete')) throw new Error('Your role cannot change the rate card');
+    const r = db.payroll.rates.find((x) => x.id === id);
+    if (!r) return;
+    db.payroll.rates = db.payroll.rates.filter((x) => x.id !== id);
+    for (const p of db.payroll.profiles) p.rateIds = p.rateIds.filter((x) => x !== id);
+    log('Deleted pay rate', 'Payroll', `${r.group} · ${r.name}`, id);
+    persist();
+  },
+  async savePayProfile(p) {
+    if (!allowed('payroll', 'edit')) throw new Error('Your role cannot change pay setup');
+    if ((p.type === 'monthly' || p.type === 'both') && !(p.salary > 0)) throw new Error('Enter the monthly salary');
+    if ((p.type === 'per-work' || p.type === 'both') && !p.rateIds.length) throw new Error('Choose at least one rate for per-work pay');
+    const rec: PayProfile = {
+      memberId: p.memberId,
+      type: p.type,
+      salary: p.type === 'monthly' || p.type === 'both' ? p.salary : 0,
+      rateIds: p.type === 'per-work' || p.type === 'both' ? p.rateIds : [],
+      note: p.note?.trim() || undefined,
+    };
+    db.payroll.profiles = [...db.payroll.profiles.filter((x) => x.memberId !== p.memberId), rec];
+    const who = db.members.find((m) => m.id === p.memberId)?.name ?? '';
+    log('Changed pay setup', 'Payroll', `${who} · ${p.type}${rec.salary ? ` · ${money(rec.salary)}/month` : ''}`, p.memberId);
+    persist();
+    return clone(rec);
+  },
+  async saveEarning(e) {
+    const old = e.id ? db.payroll.earnings.find((x) => x.id === e.id) : undefined;
+    if (!allowed('payroll', old ? 'edit' : 'create')) throw new Error('Your role cannot add pay');
+    if (!db.members.some((m) => m.id === e.memberId)) throw new Error('Choose the person');
+    if (!e.date) throw new Error('Choose the date');
+    const kind = e.kind ?? 'work';
+    const qty = Number(e.qty) || 1;
+    const rate = Number(e.rate) || 0;
+    if (qty <= 0) throw new Error('Quantity must be at least 1');
+    if (rate <= 0) throw new Error('Enter the amount');
+    let label = (e.label ?? '').trim();
+    if (kind === 'work') {
+      const r = db.payroll.rates.find((x) => x.id === e.rateId);
+      if (!r) throw new Error('Choose the work from the rate card');
+      if (rate < r.min || rate > r.max)
+        throw new Error(
+          `${r.name} pays ${money(r.min)}${r.max > r.min ? `–${money(r.max)}` : ''} ${r.unit === 'video' ? 'per video' : `per ${r.unit}`}`,
+        );
+      label = r.group.startsWith('Video editing') ? `Video editing · ${r.name}` : r.name;
+    }
+    if (!label) throw new Error('Write what this is for');
+    if (e.clientId && !db.clients.some((c) => c.id === e.clientId)) throw new Error('Client not found');
+    const fields = {
+      memberId: e.memberId,
+      kind,
+      date: e.date,
+      label,
+      rateId: kind === 'work' ? e.rateId : undefined,
+      qty,
+      rate,
+      amount: (kind === 'deduction' ? -1 : 1) * qty * rate,
+      clientId: e.clientId || undefined,
+      planId: e.clientId ? e.planId || undefined : undefined,
+      contentId: e.contentId,
+      stageKey: e.stageKey,
+      note: e.note?.trim() || undefined,
+    };
+    const rec: Earning = old ? Object.assign(old, fields) : { ...fields, id: uid('er'), createdBy: me(), createdAt: now() };
+    if (!old) db.payroll.earnings.push(rec);
+    const who = db.members.find((m) => m.id === rec.memberId)?.name ?? '';
+    log(old ? 'Edited pay line' : 'Added pay', 'Payroll', `${who} · ${rec.label} · ${money(rec.amount)}`, rec.id);
+    persist();
+    return clone(rec);
+  },
+  async deleteEarning(id) {
+    if (!allowed('payroll', 'delete')) throw new Error('Your role cannot delete pay lines');
+    const e = db.payroll.earnings.find((x) => x.id === id);
+    if (!e) return;
+    db.payroll.earnings = db.payroll.earnings.filter((x) => x.id !== id);
+    log('Deleted pay line', 'Payroll', `${e.label} · ${money(e.amount)}`, id);
+    persist();
+  },
+  async addMonthlySalaries(month) {
+    if (!allowed('payroll', 'create')) throw new Error('Your role cannot add pay');
+    let added = 0;
+    for (const p of db.payroll.profiles) {
+      const m = db.members.find((x) => x.id === p.memberId);
+      if (!m?.active || !(p.type === 'monthly' || p.type === 'both') || !p.salary) continue;
+      if (db.payroll.earnings.some((e) => e.memberId === p.memberId && e.kind === 'salary' && e.date.startsWith(month))) continue;
+      db.payroll.earnings.push({
+        id: uid('er'),
+        memberId: p.memberId,
+        kind: 'salary',
+        date: `${month}-01`,
+        label: 'Monthly salary',
+        qty: 1,
+        rate: p.salary,
+        amount: p.salary,
+        createdBy: me(),
+        createdAt: now(),
+      });
+      added++;
+    }
+    if (added) {
+      log('Added monthly salaries', 'Payroll', `${month} · ${added} people`);
+      persist();
+    }
+    return added;
+  },
+  async savePayout(p) {
+    const old = p.id ? db.payroll.payouts.find((x) => x.id === p.id) : undefined;
+    if (!allowed('payments', old ? 'edit' : 'create')) throw new Error('Your role cannot record payments');
+    if (!db.members.some((m) => m.id === p.memberId)) throw new Error('Choose the person');
+    if (!(p.amount > 0)) throw new Error('Enter the amount paid');
+    if (!p.date) throw new Error('Choose the date');
+    if (p.method !== 'Cash' && !p.reference?.trim()) throw new Error('Enter the UTR / reference number');
+    const fields = {
+      memberId: p.memberId,
+      kind: p.kind ?? 'payment',
+      date: p.date,
+      amount: Math.round(p.amount),
+      method: p.method ?? 'UPI',
+      reference: (p.reference ?? '').trim(),
+      note: p.note?.trim() || undefined,
+    };
+    const rec = old ? Object.assign(old, fields) : { ...fields, id: uid('po'), createdBy: me(), createdAt: now() };
+    if (!old) db.payroll.payouts.push(rec);
+    const who = db.members.find((m) => m.id === rec.memberId)?.name ?? '';
+    log(
+      rec.kind === 'advance' ? 'Gave an advance' : 'Recorded a payment',
+      'Payment Tracking',
+      `${who} · ${money(rec.amount)} · ${rec.method}`,
+      rec.id,
+    );
+    persist();
+    return clone(rec);
+  },
+  async deletePayout(id) {
+    if (!allowed('payments', 'delete')) throw new Error('Your role cannot delete payments');
+    const p = db.payroll.payouts.find((x) => x.id === id);
+    if (!p) return;
+    db.payroll.payouts = db.payroll.payouts.filter((x) => x.id !== id);
+    log('Deleted payment', 'Payment Tracking', money(p.amount), id);
     persist();
   },
 

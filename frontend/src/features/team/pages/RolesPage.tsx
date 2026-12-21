@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Permissions, Role, RoleLevel } from '@/shared/types/index';
+import { PageKey, Permissions, Role, RoleLevel } from '@/shared/types/index';
 import { PAGE_KEYS } from '@/shared/api/mock/seed';
 import { api } from '@/shared/api/index';
 import { useAll } from '@/shared/hooks/useAll';
@@ -28,6 +28,11 @@ import { cn } from '@/shared/lib/cn';
 import { ChevronRight, Crown, ShieldCheck, UserRound, type LucideIcon } from 'lucide-react';
 
 /** How each access level looks in the roles list. */
+/** What the ticks mean on pages where it is not obvious. */
+const PAGE_HINT: Partial<Record<PageKey, string>> = {
+  tasks: 'Create: add tasks and assign people · Edit: edit and check anyone’s task · Delete: remove tasks',
+};
+
 const LEVEL: Record<RoleLevel, { label: string; group: string; icon: LucideIcon; tile: string }> = {
   admin: { label: 'Full access', group: 'Admin', icon: Crown, tile: 'bg-warning/15 text-warning' },
   lead: { label: 'Team Lead', group: 'Leads & managers', icon: ShieldCheck, tile: 'bg-primary/12 text-primary' },
@@ -227,7 +232,10 @@ export function RolesPage() {
               <tbody>
                 {PAGE_KEYS.map(({ key, label }) => (
                   <Tr key={key}>
-                    <Td>{label}</Td>
+                    <Td>
+                      {label}
+                      {PAGE_HINT[key] && <div className="text-[11px] text-muted-foreground">{PAGE_HINT[key]}</div>}
+                    </Td>
                     {ACTS.map((a) => (
                       <Td key={a}>
                         <input
